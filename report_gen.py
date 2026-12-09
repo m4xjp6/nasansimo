@@ -2,7 +2,7 @@ import json
 import os
 import shutil
 
-# 亮色宣紙 × 莫蘭迪青瓷暖金星宿蠟燭圖示
+# 亮色宣紙 × 莫蘭迪青瓷暖金星宿蠟燭圖示（手機加入主畫面會顯示這張圖）
 ICON_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
   <defs>
     <radialGradient id="glow" cx="50%" cy="34%" r="55%">
@@ -52,6 +52,7 @@ def generate_public_site(
     daxia_list: list[dict],
     upcoming_exdiv: list[dict],
     exdiv_all_months: list[dict],
+    exdiv_radar: list[dict],        # 【本次新增】接收「除息填息快打雷達」篩選結果
     latest_map: dict,
     official_yield_map: dict,
     div_meta_df,
@@ -64,6 +65,7 @@ def generate_public_site(
     """輸出純公開靜態網站與 data.json（絕不含個人持股與暗號）"""
     os.makedirs(out_dir, exist_ok=True)
 
+    # 1. 整理林恩如起漲池清單（轉為前端易讀格式＋白話原因）
     lin_list = []
     if lin_df is not None and not lin_df.empty:
         for _, r in lin_df.iterrows():
@@ -89,6 +91,7 @@ def generate_public_site(
                 ),
             })
 
+    # 2. 壓縮全台股最新快照（含官方殖利率 y，讓前端解鎖私人試算表後能即時做雙視角診斷）
     market_snapshot = {}
     for sid, info in latest_map.items():
         c = info.get("close")
@@ -107,6 +110,7 @@ def generate_public_site(
             "y": round(float(off_y), 2) if off_y else 0.0,
         }
 
+    # 3. 整理自動推算之 ETF／重點股利對照表
     dividend_meta_map = {}
     if div_meta_df is not None and not div_meta_df.empty:
         for _, r in div_meta_df.iterrows():
@@ -119,6 +123,7 @@ def generate_public_site(
                 "pay_months": str(r.get("pay_months", "") or "").strip(),
             }
 
+    # 4. 打包成單一公開 JSON 檔案供前端讀取
     payload = {
         "generated_at": today_str,
         "market_date": market_date,
@@ -134,6 +139,7 @@ def generate_public_site(
         "daxia_list": daxia_list,
         "upcoming_exdiv": upcoming_exdiv,
         "exdiv_all_months": exdiv_all_months,
+        "exdiv_radar": exdiv_radar,   # 【本次新增】輸出除息填息快打雷達資料
         "dividend_meta_map": dividend_meta_map,
         "market_snapshot": market_snapshot,
         "lessons": lessons,
@@ -142,6 +148,7 @@ def generate_public_site(
     with open(os.path.join(out_dir, "data.json"), "w", encoding="utf-8") as f:
         json.dump(payload, f, ensure_ascii=False, separators=(",", ":"))
 
+    # 5. 將 web/ 內的瘦身前端檔複製到 GitHub Pages 發布目錄 docs/
     for fname in ("index.html", "style.css", "app.js"):
         src = os.path.join(web_src_dir, fname)
         if os.path.exists(src):
@@ -154,4 +161,4 @@ def generate_public_site(
     with open(os.path.join(out_dir, ".nojekyll"), "w", encoding="utf-8") as f:
         f.write("")
 
-    print(f"已產出莫蘭迪宣紙古風網站至 {out_dir}/", flush=True)
+    print(f"已產出莫蘭迪宣紙古風網站至 {out_dir}/（除息快打雷達共 {len(exdiv_radar)} 檔）", flush=True)
