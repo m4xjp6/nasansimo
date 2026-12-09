@@ -1,5 +1,6 @@
 import json
 import os
+import random
 import re
 import sys
 from datetime import datetime, timezone, timedelta
@@ -22,9 +23,38 @@ from report_gen import generate_public_site
 TW_TZ = timezone(timedelta(hours=8))
 DAILY_PARQUET = "data/tw_daily.parquet"
 TAIEX_PARQUET = "data/taiex_daily.parquet"
+EXDIV_HIST_PARQUET = "data/exdiv_history.parquet"
 DIVIDEND_CSV = "data/dividend_meta.csv"
 LESSONS_JSON = "data/lessons.json"
 HEADERS = {"User-Agent": "Mozilla/5.0"}
+
+# 內建古風守財箴言庫（免使用者建立，每日自動輪播＋搭配線上隨機古卷雅句）
+WEALTH_MOTTO_POOL = [
+    {"text": "營室築庫，貴在守恒；不追無名之漲，只納有度之財。", "source": "室宿守財心法"},
+    {"text": "南斗量祿，盈虧有數；留得六分閒銀，方能靜候良機。", "source": "斗宿財庫箴言"},
+    {"text": "旱則資舟，水則資車；眾人驚慌打折日，正是從容分批時。", "source": "陶朱公商訓"},
+    {"text": "寧可少賺一程風浪，切莫深陷無底套牢。", "source": "林恩如紀律心法"},
+    {"text": "本金如水，紀律如堤；先築好堤防，財流自然長久。", "source": "雙魚流財箴言"},
+    {"text": "角木生春，萬物有時；大盤未明先藏鋒，待勢起再揚帆。", "source": "角宿順勢箴言"},
+    {"text": "人棄我取，分批徐行；莫求買在最低點，只求抱得安心眠。", "source": "全息存股心法"},
+    {"text": "未算勝，先算敗；每一筆出手前，先看清退路在何處。", "source": "古卷兵法理財"},
+    {"text": "急行無善步，滿倉無好眠；手中有糧，心裡不慌。", "source": "宣紙守財錄"},
+    {"text": "波段重勢，破線即收；存股重息，便宜緩撿，切忌混為一談。", "source": "雙軌並進箴言"},
+    {"text": "財不入急門，福不降躁心；今日無好球，觀望即是贏家。", "source": "守財靜心錄"},
+    {"text": "細水長流方成海，季季領息勝過朝暮追高。", "source": "娵訾聚水心法"},
+    {"text": "見紅不躁，見綠不驚；按圖索驥，一切依規矩行事。", "source": "開始推理吧・守財訣"},
+    {"text": "買股前先問三遍：是賺價差，還是領股息？退場規則寫好了嗎？", "source": "小白防雷三問"},
+    {"text": "金雞司晨，守時守信；定期檢視庫存，勝過整日盯盤焦慮。", "source": "酉雞守律箴言"},
+    {"text": "大漲不貪最後一魚尾，大跌不接半空無撐刀。", "source": "股海明鏡錄"},
+    {"text": "降婁春啟，厚積薄發；好資產需要時間發酵，別急著拔苗助長。", "source": "降婁長息心法"},
+    {"text": "每一次紀律停損，都是為下一回大行情保留火種。", "source": "恩如劍譜要義"},
+    {"text": "除息跳空是左袋轉右袋，莫因一時缺口自亂陣腳。", "source": "領息安心訣"},
+    {"text": "分散節奏勝過孤注一擲，留有餘裕方能笑看雲起雲落。", "source": "菜根譚理財意"},
+    {"text": "市場七成時間在整理，學會空手等待，便贏過多數急躁人。", "source": "靜水流深錄"},
+    {"text": "看得懂的錢才賺，看不懂的飆股就當路邊風景。", "source": "營室安穩訣"},
+    {"text": "帳面一時紅綠如雲煙，現金流年年長大才是真底氣。", "source": "斗宿積祿心法"},
+    {"text": "先顧好家中良田（核心庫存），有餘力再尋山外新苗。", "source": "守庫優先訣"},
+]
 
 
 def is_stock_or_etf(sid: str) -> bool:
@@ -53,6 +83,25 @@ def to_float(val) -> float:
         return float(str(val).replace(",", "").strip())
     except (ValueError, TypeError):
         return float("nan")
+
+
+def fetch_daily_motto() -> dict:
+    """隨機挑選一則守財箴言，並自動連線今日詩詞隨機抓一句古卷雅句（免人工維護）"""
+    pick = dict(random.choice(WEALTH_MOTTO_POOL))
+    pick["poem"] = ""
+    try:
+        resp = requests.get("https://v1.jinrishici.com/one.json", headers=HEADERS, timeout=6)
+        if resp.ok:
+            j = resp.json()
+            content = str(j.get("content", "")).strip()
+            author = str(j.get("author", "")).strip()
+            origin = str(j.get("origin", "")).strip()
+            if content:
+                suffix = f" —— {author}《{origin}》" if (author and origin) else ""
+                pick["poem"] = f"{content}{suffix}"
+    except Exception as e:
+        print(f"線上詩詞 API 略過（改用純守財箴言）：{e}", flush=True)
+    return pick
 
 
 def fetch_today_tw_market() -> tuple[str, pd.DataFrame]:
@@ -103,7 +152,6 @@ def fetch_today_tw_market() -> tuple[str, pd.DataFrame]:
 
 
 def fetch_official_yield_map() -> dict:
-    """自動抓取證交所與櫃買中心官方本益比／殖利率總表（供大俠全市場掃描）"""
     ymap = {}
     try:
         r = requests.get("https://openapi.twse.com.tw/v1/exchangeReport/BWIBBU_ALL", headers=HEADERS, timeout=25)
@@ -112,12 +160,11 @@ def fetch_official_yield_map() -> dict:
                 sid = str(x.get("Code", "")).strip()
                 if not is_stock_or_etf(sid):
                     continue
-                y = to_float(x.get("DividendYield"))
-                pe = to_float(x.get("PEratio"))
+                y, pe = to_float(x.get("DividendYield")), to_float(x.get("PEratio"))
                 if pd.notna(y) and y > 0:
                     ymap[sid] = {"yield_pct": y, "pe": pe if pd.notna(pe) else 0.0}
     except Exception as e:
-        print(f"上市官方殖利率表抓取略過：{e}", flush=True)
+        print(f"上市官方殖利率表略過：{e}", flush=True)
 
     try:
         r = requests.get("https://www.tpex.org.tw/openapi/v1/tpex_mainboard_peratio_analysis", headers=HEADERS, timeout=25)
@@ -126,14 +173,11 @@ def fetch_official_yield_map() -> dict:
                 sid = str(x.get("SecuritiesCompanyCode", "")).strip()
                 if not is_stock_or_etf(sid):
                     continue
-                y = to_float(x.get("YieldRatio"))
-                pe = to_float(x.get("PriceEarningRatio"))
+                y, pe = to_float(x.get("YieldRatio")), to_float(x.get("PriceEarningRatio"))
                 if pd.notna(y) and y > 0:
                     ymap[sid] = {"yield_pct": y, "pe": pe if pd.notna(pe) else 0.0}
     except Exception as e:
-        print(f"上櫃官方殖利率表抓取略過：{e}", flush=True)
-
-    print(f"已取得官方殖利率資料共 {len(ymap)} 檔。", flush=True)
+        print(f"上櫃官方殖利率表略過：{e}", flush=True)
     return ymap
 
 
@@ -144,7 +188,12 @@ def fetch_today_taiex() -> pd.DataFrame:
 
 
 def fetch_us_markets() -> list[dict]:
-    targets = [("IXIC", "^IXIC", "那斯達克 NASDAQ"), ("SOX", "^SOX", "費城半導體 SOX"), ("GSPC", "^GSPC", "標普 500 S&P500"), ("TSM", "TSM", "台積電 ADR")]
+    targets = [
+        ("IXIC", "^IXIC", "那斯達克 NASDAQ"),
+        ("SOX", "^SOX", "費城半導體 SOX"),
+        ("GSPC", "^GSPC", "標普 500 S&P500"),
+        ("TSM", "TSM", "台積電 ADR"),
+    ]
     results = []
     for key, sym, label in targets:
         try:
@@ -169,7 +218,7 @@ def fetch_us_markets() -> list[dict]:
 
 
 def fetch_upcoming_exdiv(today_dt: datetime) -> list[dict]:
-    """抓取全上市櫃近 90 天內已公告的除權息預告表"""
+    """抓取證交所與櫃買中心未來 60 天（約 2 個月）內已公告之全市場除息預告"""
     events, seen = [], set()
 
     def add_event(sid: str, name: str, ex_date: str, cash_div: float):
@@ -180,7 +229,7 @@ def fetch_upcoming_exdiv(today_dt: datetime) -> list[dict]:
         except ValueError:
             return
         days_left = (d.date() - today_dt.date()).days
-        if days_left < 0 or days_left > 90 or (sid, ex_date) in seen:
+        if days_left < 0 or days_left > 60 or (sid, ex_date) in seen:
             return
         seen.add((sid, ex_date))
         events.append({
@@ -216,13 +265,173 @@ def fetch_upcoming_exdiv(today_dt: datetime) -> list[dict]:
     return events
 
 
+def refresh_and_build_exdiv_months(
+    now_tw: datetime,
+    upcoming_exdiv: list[dict],
+    div_meta_df: pd.DataFrame,
+) -> list[dict]:
+    """自動維護全台股 1～12 月除息慣例底圖（快取於 data/exdiv_history.parquet，每 30 天自動翻新）"""
+    today_str = now_tw.strftime("%Y-%m-%d")
+    need_refresh = True
+    hist_df = pd.DataFrame(columns=["stock_id", "name", "ex_date", "cash_div", "fetched_at"])
+
+    if os.path.exists(EXDIV_HIST_PARQUET):
+        try:
+            hist_df = pd.read_parquet(EXDIV_HIST_PARQUET)
+            if not hist_df.empty and "fetched_at" in hist_df.columns:
+                last_f = str(hist_df["fetched_at"].max())
+                last_dt = datetime.strptime(last_f, "%Y-%m-%d").date()
+                if (now_tw.date() - last_dt).days < 30:
+                    need_refresh = False
+        except Exception:
+            need_refresh = True
+
+    new_rows = []
+    if need_refresh:
+        start_dt = now_tw - timedelta(days=365)
+        # 1. 上市近 1 年歷史除權息結果表（TWT49U）
+        try:
+            url = (
+                "https://www.twse.com.tw/rwd/zh/exRight/TWT49U"
+                f"?startDate={start_dt.strftime('%Y%m%d')}&endDate={now_tw.strftime('%Y%m%d')}&response=json"
+            )
+            r = requests.get(url, headers=HEADERS, timeout=30)
+            if r.ok:
+                j = r.json()
+                fields = j.get("fields", [])
+                data_rows = j.get("data", [])
+                idx_date = next((i for i, f in enumerate(fields) if "日期" in f), 0)
+                idx_sid = next((i for i, f in enumerate(fields) if "代號" in f), 1)
+                idx_name = next((i for i, f in enumerate(fields) if "名稱" in f), 2)
+                idx_val = next((i for i, f in enumerate(fields) if "息值" in f or "權值" in f), 5)
+                for row in data_rows:
+                    if len(row) <= max(idx_date, idx_sid, idx_name):
+                        continue
+                    sid = str(row[idx_sid]).strip()
+                    if not is_stock_or_etf(sid):
+                        continue
+                    ex_d = roc_to_ad_date(row[idx_date])
+                    if not ex_d:
+                        continue
+                    val = to_float(row[idx_val]) if len(row) > idx_val else 0.0
+                    new_rows.append({
+                        "stock_id": sid,
+                        "name": str(row[idx_name]).strip(),
+                        "ex_date": ex_d,
+                        "cash_div": round(val, 4) if (pd.notna(val) and val > 0) else 0.0,
+                        "fetched_at": today_str,
+                    })
+            print(f"已自動更新上市近 1 年除息歷史 {len(new_rows)} 筆。", flush=True)
+        except Exception as e:
+            print(f"上市歷史除息抓取略過：{e}", flush=True)
+
+        # 2. 上櫃近 1 年歷史除權息（嘗試新版與舊版公開格式）
+        try:
+            roc_start = f"{start_dt.year - 1911}/{start_dt.strftime('%m/%d')}"
+            roc_end = f"{now_tw.year - 1911}/{now_tw.strftime('%m/%d')}"
+            tpex_hist_url = (
+                "https://www.tpex.org.tw/www/zh-tw/exRight/dailyQry"
+                f"?startDate={roc_start}&endDate={roc_end}&response=json"
+            )
+            r = requests.get(tpex_hist_url, headers=HEADERS, timeout=25)
+            if r.ok:
+                j = r.json()
+                tables = j.get("tables", [])
+                rows_src = tables[0].get("data", []) if tables else j.get("aaData", [])
+                fields = tables[0].get("fields", []) if tables else []
+                idx_date = next((i for i, f in enumerate(fields) if "日期" in f), 0)
+                idx_sid = next((i for i, f in enumerate(fields) if "代號" in f), 1)
+                idx_name = next((i for i, f in enumerate(fields) if "名稱" in f), 2)
+                idx_val = next((i for i, f in enumerate(fields) if "現金" in f or "息值" in f), 7)
+                tpex_cnt = 0
+                for row in rows_src:
+                    if len(row) <= max(idx_date, idx_sid, idx_name):
+                        continue
+                    sid = str(row[idx_sid]).strip()
+                    if not is_stock_or_etf(sid):
+                        continue
+                    ex_d = roc_to_ad_date(row[idx_date])
+                    if not ex_d:
+                        continue
+                    val = to_float(row[idx_val]) if len(row) > idx_val else 0.0
+                    new_rows.append({
+                        "stock_id": sid,
+                        "name": str(row[idx_name]).strip(),
+                        "ex_date": ex_d,
+                        "cash_div": round(val, 4) if (pd.notna(val) and val > 0) else 0.0,
+                        "fetched_at": today_str,
+                    })
+                    tpex_cnt += 1
+                print(f"已自動更新上櫃近 1 年除息歷史 {tpex_cnt} 筆。", flush=True)
+        except Exception as e:
+            print(f"上櫃歷史除息抓取略過：{e}", flush=True)
+
+    # 3. 每天順手把最新公告（上市＋上櫃）永久累積進歷史快取
+    for u in upcoming_exdiv:
+        new_rows.append({
+            "stock_id": u["stock_id"],
+            "name": u["name"],
+            "ex_date": u["ex_date"],
+            "cash_div": u["cash_div"],
+            "fetched_at": today_str,
+        })
+
+    if new_rows:
+        merged = (
+            pd.concat([hist_df, pd.DataFrame(new_rows)], ignore_index=True)
+            .drop_duplicates(subset=["stock_id", "ex_date"], keep="last")
+            .sort_values(["stock_id", "ex_date"])
+        )
+        # 保留近 16 個月紀錄避免檔案膨脹
+        cutoff = (now_tw - timedelta(days=490)).strftime("%Y-%m-%d")
+        merged = merged[merged["ex_date"] >= cutoff].copy()
+        merged.to_parquet(EXDIV_HIST_PARQUET, index=False)
+        hist_df = merged
+
+    # 4. 彙整成精簡的全台股 1～12 月慣例清單（並整合 dividend_meta.csv 確保熱門 ETF 月份完整）
+    agg = {}
+    if not hist_df.empty:
+        for _, r in hist_df.iterrows():
+            sid = str(r["stock_id"]).strip()
+            ex_d = str(r["ex_date"])
+            if len(ex_d) < 7:
+                continue
+            m = int(ex_d[5:7])
+            if sid not in agg:
+                agg[sid] = {"sid": sid, "n": str(r["name"]).strip(), "months": set(), "d": 0.0}
+            agg[sid]["months"].add(m)
+            if pd.notna(r["cash_div"]) and float(r["cash_div"]) > 0:
+                agg[sid]["d"] = round(float(r["cash_div"]), 2)
+
+    if div_meta_df is not None and not div_meta_df.empty:
+        for _, r in div_meta_df.iterrows():
+            sid = str(r["stock_id"]).strip()
+            ms = [int(x) for x in str(r.get("pay_months", "")).split(";") if x.strip().isdigit()]
+            if sid not in agg:
+                agg[sid] = {"sid": sid, "n": str(r.get("name", sid)).strip(), "months": set(), "d": 0.0}
+            for m in ms:
+                if 1 <= m <= 12:
+                    agg[sid]["months"].add(m)
+            est_div = float(r.get("est_dividend", 0) or 0)
+            if est_div > 0 and ms:
+                agg[sid]["d"] = round(est_div / len(ms), 2)
+
+    result = [
+        {"sid": v["sid"], "n": v["n"], "m": ";".join(str(x) for x in sorted(v["months"])), "d": v["d"]}
+        for v in agg.values()
+        if v["months"]
+    ]
+    result.sort(key=lambda x: x["sid"])
+    print(f"全台股 1～12 月除息底圖彙整完成，共 {len(result)} 檔。", flush=True)
+    return result
+
+
 def fetch_private_portfolio(sheet_url: str) -> pd.DataFrame:
     if not sheet_url:
         return pd.DataFrame()
     try:
         data = requests.get(sheet_url, headers=HEADERS, timeout=25).json()
         if not data.get("ok"):
-            print(f"Apps Script 暗號驗證失敗：{data.get('error')}", flush=True)
             return pd.DataFrame()
         df = pd.DataFrame(data.get("rows", []))
         if not df.empty and "stock_id" in df.columns:
@@ -295,6 +504,7 @@ def main():
 
     us_markets = fetch_us_markets()
     narrative = build_market_narrative(market_status, us_markets)
+    daily_motto = fetch_daily_motto()
     upcoming_exdiv = fetch_upcoming_exdiv(now_tw)
     official_yield_map = fetch_official_yield_map()
 
@@ -305,6 +515,7 @@ def main():
     else:
         div_map = {}
 
+    exdiv_all_months = refresh_and_build_exdiv_months(now_tw, upcoming_exdiv, div_meta_df)
     lessons = json.load(open(LESSONS_JSON, "r", encoding="utf-8")) if os.path.exists(LESSONS_JSON) else []
 
     lin_df = scan_lin_enru_entry(latest_df)
@@ -320,10 +531,13 @@ def main():
         market_status=market_status,
         us_markets=us_markets,
         narrative=narrative,
+        daily_motto=daily_motto,
+        motto_pool=WEALTH_MOTTO_POOL,
         dual_list=dual_list,
         lin_df=lin_df,
         daxia_list=daxia_list,
         upcoming_exdiv=upcoming_exdiv,
+        exdiv_all_months=exdiv_all_months,
         latest_map=latest_map,
         official_yield_map=official_yield_map,
         div_meta_df=div_meta_df,
@@ -338,6 +552,7 @@ def main():
     lines = [
         f"🕯️ 【Nāsaṅsimo 盤前戰情 {today_str}】",
         f"（最新收盤日 {market_date}）",
+        f"🏮 今日守財箴言：{daily_motto['text']}",
         f"大盤燈號：{market_status['light_label']}",
         f"今日結論：{narrative['conclusion_title']}",
         "",
@@ -370,7 +585,7 @@ def main():
                 lines.append(f"• {e['stock_id']} {e['name']}｜除息日 {e['ex_date']}（{div_str}）")
 
     send_line_message("\n".join(lines))
-    print("新版雙軌主控程式執行完成！", flush=True)
+    print("莫蘭迪星卷主控程式執行完成！", flush=True)
 
 
 if __name__ == "__main__":
