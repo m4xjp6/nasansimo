@@ -1,3 +1,6 @@
+// ==============================================================================
+// 全域狀態管理：存放公開市場資料與解鎖後的私人庫存狀態
+// ==============================================================================
 let DATA = null;
 let CORE_NO_SELL = new Set(["0050", "0056", "00878", "00919"]);
 let APPS_SCRIPT_BASE = "";
@@ -13,13 +16,14 @@ const vaultState = {
 };
 
 let activeLessonCat = "全部";
-let activeCalTab = "upcoming60"; // "upcoming60" 或 "1"~"12"
+// 除息月曆目前頁籤："upcoming60"（未來 60 天）、"radar"（除息填息快打雷達）、或 "1"~"12" 月
+let activeCalTab = "upcoming60";
 let calSearchKw = "";
 let calOnlyOwned = false;
 let calOnlyHighYield = false;
 let currentMotto = null;
 
-/* ==================== 格式化小幫手 ==================== */
+/* ==================== 數字與文字格式化工具 ==================== */
 const fmtNum = (n, d = 2) =>
   n === null || n === undefined || isNaN(n)
     ? "-"
@@ -34,7 +38,7 @@ const fmtSign = (n, d = 2, suffix = "") => {
 };
 const fmtDivLabel = (v) => (v && Number(v) > 0 ? `${Number(v).toFixed(2)} 元` : "依投信／公司公告");
 
-/* ==================== 分頁切換 ==================== */
+/* ==================== 主分頁與子分頁切換 ==================== */
 function goTab(tabId, subId) {
   document.querySelectorAll(".tab-panel").forEach((el) => el.classList.remove("active"));
   document.getElementById(tabId).classList.add("active");
@@ -55,7 +59,7 @@ function switchSub(tabId, subId) {
   if (target) target.classList.add("active");
 }
 
-/* ==================== 啟動載入公開 data.json ==================== */
+/* ==================== 啟動：載入公開 data.json ==================== */
 async function initApp() {
   try {
     const resp = await fetch("./data.json?t=" + Date.now());
@@ -71,6 +75,7 @@ async function initApp() {
     renderLessons();
     renderPrivateViews();
 
+    // 若此裝置先前有勾選記住暗號，自動靜默連線 Google 試算表解鎖
     const remembered = localStorage.getItem("nasansimo_vault_key");
     if (remembered) unlockVaultDirect(remembered, false);
   } catch (err) {
@@ -110,7 +115,7 @@ function drawAnotherMotto() {
   renderMotto();
 }
 
-/* ==================== 分頁 1：大盤、圖表、美股、14 天除息 ==================== */
+/* ==================== 分頁 1：大盤走勢、美股連動、近 14 天除息快報 ==================== */
 function renderTab1() {
   const m = DATA.market_status;
   document.getElementById("header-date").textContent = "資料日 " + DATA.market_date;
@@ -264,7 +269,7 @@ function renderExDiv14d() {
   }).join("");
 }
 
-/* ==================== 分頁 2：雙軌共鳴、恩如、大俠 ==================== */
+/* ==================== 分頁 2：雙軌共鳴、恩如劍譜、大俠心法 ==================== */
 function renderTab2Public() {
   const isGreen = DATA.market_status.light_code === "green";
   const greenBanner = isGreen
@@ -360,7 +365,7 @@ function renderTab2Public() {
     }).join("");
 }
 
-/* ==================== 私密層：獨立暗號門鎖 ==================== */
+/* ==================== 私密層：Google Apps Script 暗號解鎖 ==================== */
 function renderVaultLockUI(targetLabel) {
   return `
     <form class="vault-box" onsubmit="unlockVaultFromForm(event)" autocomplete="off">
@@ -559,7 +564,7 @@ function evaluatePortfolioJS(rows) {
       daxiaNote = hit0050
         ? `股價拉回至 20 日線（${fmtNum(ma20, 2)}）下方，進入分批承接區。`
         : estYield > 0
-          ? `目前預估殖利率 ${(estYield * 100).toFixed(2)}%（便宜門檻 ${(buyTh * 100).toFixed(1)}%）。`
+          ? `目前推估殖利率 ${(estYield * 100).toFixed(2)}%（便宜門檻 ${(buyTh * 100).toFixed(1)}%）。`
           : "長期核心底倉追蹤。";
 
       if (hit0050 || hitYield) {
@@ -758,7 +763,7 @@ function renderPortfolioOverview() {
   `).join("");
 }
 
-/* ==================== 今日買股配置（綠燈選項 A） ==================== */
+/* ==================== 今日買股配置（含綠燈選項 A） ==================== */
 function renderBuyPlanLocked() {
   const lc = DATA.market_status.light_code;
   const ruleText = lc === "red"
@@ -982,10 +987,96 @@ function renderSellPlanUnlocked() {
   box.innerHTML = html;
 }
 
-/* ==================== 全台股 1～12 月除息月曆（含未來 60 天自動追蹤） ==================== */
+/* ==================== 全台股 1～12 月除息月曆 ＋ 【本次新增】除息填息快打雷達 ==================== */
 function setCalTab(tab) {
   activeCalTab = tab;
   renderDividendCalendar();
+}
+
+// 【本次新增】專門渲染「⚡ 除息填息快打雷達」內容（雙工法原因＋手續費損益兩平價＋綠燈煞車）
+function renderExDivRadarSection(ownedMap) {
+  const radar = DATA.exdiv_radar || [];
+  const isGreen = DATA.market_status.light_code === "green";
+
+  // 綠燈強制警告（空頭貼息風險最高，提醒新手僅觀察勿搶短）
+  const greenWarn = isGreen
+    ? `<div class="notice-green">🟢 <strong>綠燈煞車警報：</strong>目前台股處於空方綠燈，市場追價意願低、除息後極易「貼息套牢」。以下名單今日<strong>僅供觀察練習，切勿衝動進場搶短</strong>！</div>`
+    : `<div class="mini-box" style="margin-bottom:12px;font-size:0.83rem;">
+         💡 <strong>除息短打新手須知：</strong>除息當天股價會直接扣除配息金額，必須「漲回填息並超過交易手續費＋證交稅」才算真賺錢；也可觀察除息前若已有拉抬，於除息前一日先行獲利了結（免參與除息）。
+       </div>`;
+
+  // 4 道雙工法篩選標準說明卡
+  const rulesCard = `
+    <div class="mini-box" style="margin-bottom:12px;font-size:0.8rem;color:var(--muted);">
+      <strong class="gold">雙工法 4 道安全濾網：</strong>
+      ① 未來 3～14 天除息 ｜ ② 恩如趨勢（站上 20 日與翻揚 20 週線、乖離 ≤ 8%、均量 ≥ 300 張）｜ ③ 大俠息收（年殖利率 ≥ 4.5%、個股本益比 ≤ 22）｜ ④ 附來回手續費損益兩平價與停損底線。
+    </div>
+  `;
+
+  if (!radar.length) {
+    return greenWarn + rulesCard + `
+      <div class="empty-state">
+        <div class="gold" style="font-size:1.15rem;font-weight:700;margin-bottom:6px;">⚡ 今日無同時通過雙工法 4 道濾網的近期除息標的</div>
+        <div style="font-size:0.86rem;">寧缺勿濫！沒有「趨勢站穩＋高息保護」的除息好球時，乖乖保留現金最安全。</div>
+      </div>
+    `;
+  }
+
+  const cards = radar.map((x) => {
+    const isOwned = !!ownedMap[x.stock_id];
+    // 組合交易成本與損益兩平試算說明
+    let calcHtml = "";
+    if (x.cash_div > 0 && x.ex_ref_price !== null) {
+      calcHtml = `
+        <div class="reason-text">
+          <strong>🧮 交易成本與退場紀律試算（估算來回手續費＋證交稅約 ${x.cost_pct}%）：</strong><br/>
+          • 預估除息參考價：<strong>${fmtNum(x.ex_ref_price, 2)} 元</strong>（現價 ${fmtNum(x.close, 2)} － 股息 ${x.cash_div.toFixed(2)}）<br/>
+          • 若參與除息：除息後股價至少須漲回 <strong class="txt-buy">${fmtNum(x.breakeven_after_ex, 2)} 元以上</strong> 才打平交易成本；漲回 <strong>${fmtNum(x.close, 2)} 元</strong> 才算完整填息賺滿股息。<br/>
+          • 若除息前先賣（只賺除息前波段）：須漲破 <strong>${fmtNum(x.breakeven_pre_ex, 2)} 元</strong> 才開始獲利。<br/>
+          • 🛑 短打防守停損底線：除息後若跌破參考月線 <strong>${fmtNum(x.stop_loss_ref, 2)} 元</strong>，務必紀律退場，別把短線凹成套牢單。
+        </div>
+      `;
+    } else {
+      calcHtml = `
+        <div class="reason-text">
+          <strong>🧮 交易成本與退場紀律試算（估算來回手續費＋證交稅約 ${x.cost_pct}%）：</strong><br/>
+          • 本次確切配息金額尚待投信／公司公告（暫以近一年年化殖利率 ${x.est_yield_pct.toFixed(2)}% 評估）。<br/>
+          • 若除息前搶反彈先賣：股價須漲破 <strong class="txt-buy">${fmtNum(x.breakeven_pre_ex, 2)} 元</strong> 才扣完手續費與證交稅。<br/>
+          • 🛑 短打防守底線：跌破 20 日月線（<strong>${fmtNum(x.stop_loss_ref, 2)} 元</strong>）即紀律退出。
+        </div>
+      `;
+    }
+
+    return `
+      <div class="stock-card" style="${isOwned ? "border-color:var(--terra);" : ""}">
+        <div class="stock-head">
+          <div>
+            <div class="stock-name">${x.stock_id} ${x.name}</div>
+            <span class="badge b-sell">⚡ ${x.days_left} 天後除息（${x.ex_date}）</span>
+            <span class="badge b-buy">殖利率 ${x.est_yield_pct.toFixed(2)}%</span>
+            ${isOwned ? '<span class="badge b-core">⭐ 你已持有</span>' : ""}
+          </div>
+          <div class="stock-price">
+            <div style="font-size:1.05rem;">${fmtNum(x.close, 2)}</div>
+            <div class="${signCls(x.chg_pct)}" style="font-size:0.82rem;">${fmtSign(x.chg_pct, 2, "%")}</div>
+          </div>
+        </div>
+        <div class="kv-row">
+          <span>本次公告配息：<strong class="gold">${fmtDivLabel(x.cash_div)}</strong></span>
+          <span>20 日線：${fmtNum(x.ma20, 2)}</span>
+          <span>20 週線：${fmtNum(x.wma20, 2)}</span>
+          ${x.pe > 0 ? `<span>本益比：${fmtNum(x.pe, 1)} 倍</span>` : ""}
+        </div>
+        <div class="dual-views">
+          <div class="view-box"><div class="view-title">⚔️ 恩如趨勢關（通過）</div>${x.enru_reason}</div>
+          <div class="view-box"><div class="view-title">📜 大俠息收關（通過）</div>${x.daxia_reason}</div>
+        </div>
+        ${calcHtml}
+      </div>
+    `;
+  }).join("");
+
+  return greenWarn + rulesCard + cards;
 }
 
 function renderDividendCalendar() {
@@ -998,9 +1089,10 @@ function renderDividendCalendar() {
   (vaultState.evaluated || []).forEach((x) => { ownedMap[x.stock_id] = x; });
 
   const upcoming60 = (DATA.upcoming_exdiv || []).filter((x) => x.days_left >= 0 && x.days_left <= 60);
-  const allMonths = DATA.exdiv_all_months || []; // [{sid, n, m, d}]
+  const radarCount = (DATA.exdiv_radar || []).length;
+  const allMonths = DATA.exdiv_all_months || [];
 
-  // 統計 1~12 月份各有幾檔全台股
+  // 統計 1~12 月全台股除息檔數並將未來 60 天官方已公告升級置頂
   const monthBuckets = Array.from({ length: 12 }, () => new Map());
   allMonths.forEach((item) => {
     const ms = String(item.m || "").split(";").map((s) => parseInt(s, 10)).filter((n) => n >= 1 && n <= 12);
@@ -1016,7 +1108,6 @@ function renderDividendCalendar() {
     });
   });
 
-  // 將未來 60 天官方已公告疊加升級為「📌 已公告」
   upcoming60.forEach((u) => {
     const m = parseInt(String(u.ex_date || "").slice(5, 7), 10);
     if (m >= 1 && m <= 12) {
@@ -1032,7 +1123,7 @@ function renderDividendCalendar() {
     }
   });
 
-  // 解鎖時順便估算我的全年現金股利
+  // 若已解鎖私房庫存，順便試算個人全年預估現金股利
   let myAnnualBanner = "";
   if (vaultState.unlocked) {
     const annualCash = vaultState.evaluated.reduce((sum, x) => {
@@ -1049,11 +1140,14 @@ function renderDividendCalendar() {
     `;
   }
 
-  // 未來 60 天快捷鈕 ＋ 1~12 月份網格
+  // 【本次新增】頂部快捷篩選鈕：加上「⚡ 除息填息快打雷達」
   const topPill = `
     <div class="filter-pills">
       <button class="pill-btn ${activeCalTab === "upcoming60" ? "active" : ""}" onclick="setCalTab('upcoming60')">
         🔥 未來 60 天已公告（${upcoming60.length} 檔）
+      </button>
+      <button class="pill-btn ${activeCalTab === "radar" ? "active" : ""}" onclick="setCalTab('radar')">
+        ⚡ 除息填息快打雷達（${radarCount} 檔）
       </button>
       <button class="pill-btn ${activeCalTab === String(nowMonth) ? "active" : ""}" onclick="setCalTab('${nowMonth}')">
         📍 快速看本月（${nowMonth} 月）
@@ -1073,7 +1167,13 @@ function renderDividendCalendar() {
     `;
   }).join("") + `</div>`;
 
-  // 準備目前要顯示的清單
+  // 若切換到「⚡ 除息填息快打雷達」，直接顯示專屬雙工法診斷卡片
+  if (activeCalTab === "radar") {
+    box.innerHTML = myAnnualBanner + topPill + monthButtons + renderExDivRadarSection(ownedMap);
+    return;
+  }
+
+  // 否則顯示「未來 60 天已公告」或「指定月份全台股清單」
   let list = [];
   if (activeCalTab === "upcoming60") {
     list = upcoming60.map((u) => ({
@@ -1089,7 +1189,6 @@ function renderDividendCalendar() {
     list = mIdx >= 0 && mIdx < 12 ? Array.from(monthBuckets[mIdx].values()) : [];
   }
 
-  // 補上即時殖利率並套用搜尋與篩選
   const kw = calSearchKw.trim().toLowerCase();
   const enriched = list.map((x) => {
     const s = snap[x.stock_id];
@@ -1103,7 +1202,6 @@ function renderDividendCalendar() {
     return true;
   });
 
-  // 排序：已公告 → 我的庫存 → 剩餘天數／殖利率高到低
   enriched.sort((a, b) => {
     if (a.announced !== b.announced) return a.announced ? -1 : 1;
     if (a.isOwned !== b.isOwned) return a.isOwned ? -1 : 1;
@@ -1168,7 +1266,7 @@ function renderDividendCalendar() {
     rowsHtml;
 }
 
-/* ==================== 分頁 4：新手教學 ==================== */
+/* ==================== 分頁 4：新手教學卡片 ==================== */
 function renderLessons() {
   const lessons = DATA.lessons || [];
   const cats = ["全部", ...Array.from(new Set(lessons.map((l) => l.category)))];
