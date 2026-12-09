@@ -2,33 +2,39 @@ import json
 import os
 import shutil
 
+# 亮色宣紙 × 莫蘭迪青瓷暖金星宿蠟燭圖示
 ICON_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
   <defs>
-    <radialGradient id="g" cx="50%" cy="35%" r="60%">
-      <stop offset="0%" stop-color="#f7d774"/>
-      <stop offset="45%" stop-color="#c9962b"/>
-      <stop offset="100%" stop-color="#14110e"/>
+    <radialGradient id="glow" cx="50%" cy="34%" r="55%">
+      <stop offset="0%" stop-color="#e8b86d"/>
+      <stop offset="55%" stop-color="#c9826c" stop-opacity="0.35"/>
+      <stop offset="100%" stop-color="#f5f0e6" stop-opacity="0"/>
     </radialGradient>
   </defs>
-  <rect width="512" height="512" rx="112" fill="#14110e"/>
-  <rect x="24" y="24" width="464" height="464" rx="92" fill="none" stroke="#c9962b" stroke-width="10" stroke-opacity="0.65"/>
-  <circle cx="256" cy="210" r="145" fill="url(#g)" fill-opacity="0.28"/>
-  <path d="M256 104 C282 146 296 172 284 202 C276 220 266 228 256 228 C246 228 236 220 228 202 C216 172 230 146 256 104 Z" fill="#f7d774"/>
-  <path d="M256 146 C269 168 274 185 267 200 C264 208 260 212 256 212 C252 212 248 208 245 200 C238 185 243 168 256 146 Z" fill="#fff6d6"/>
-  <rect x="220" y="242" width="72" height="148" rx="14" fill="#d9c6a3" stroke="#9e7f2c" stroke-width="6"/>
-  <path d="M220 264 Q244 278 256 264 Q270 254 292 268 L292 248 Q256 238 220 248 Z" fill="#f5ead4"/>
-  <ellipse cx="256" cy="398" rx="88" ry="18" fill="#c9962b" fill-opacity="0.85"/>
+  <rect width="512" height="512" rx="112" fill="#f5f0e6"/>
+  <rect x="24" y="24" width="464" height="464" rx="92" fill="none" stroke="#9c7b42" stroke-width="10" stroke-opacity="0.72"/>
+  <rect x="40" y="40" width="432" height="432" rx="78" fill="none" stroke="#5a7a70" stroke-width="4" stroke-opacity="0.45"/>
+  <circle cx="256" cy="200" r="140" fill="url(#glow)"/>
+  <circle cx="132" cy="128" r="5" fill="#9c7b42" fill-opacity="0.7"/>
+  <circle cx="384" cy="134" r="6" fill="#5a7a70" fill-opacity="0.7"/>
+  <circle cx="352" cy="100" r="4" fill="#b2584c" fill-opacity="0.7"/>
+  <path d="M256 100 C282 142 294 170 282 200 C274 218 266 226 256 226 C246 226 238 218 230 200 C218 170 230 142 256 100 Z" fill="#c97952"/>
+  <path d="M256 140 C268 164 274 182 266 198 C262 206 259 210 256 210 C253 210 250 206 246 198 C238 182 244 164 256 140 Z" fill="#f7dca4"/>
+  <rect x="220" y="240" width="72" height="146" rx="14" fill="#fcfaf5" stroke="#9c7b42" stroke-width="6"/>
+  <path d="M220 264 Q244 278 256 264 Q270 254 292 268 L292 246 Q256 236 220 246 Z" fill="#ede4d3"/>
+  <ellipse cx="256" cy="396" rx="90" ry="18" fill="#5a7a70"/>
+  <ellipse cx="256" cy="392" rx="70" ry="10" fill="#9c7b42" fill-opacity="0.8"/>
 </svg>
 """
 
 MANIFEST_JSON = {
     "name": "🕯️Nāsaṅsimo",
     "short_name": "🕯️",
-    "description": "開始推理吧・古風雙軌選股密卷",
+    "description": "營室守財・古風莫蘭迪雙軌選股星卷",
     "start_url": "./index.html",
     "display": "standalone",
-    "background_color": "#110f0d",
-    "theme_color": "#110f0d",
+    "background_color": "#f5f0e6",
+    "theme_color": "#f5f0e6",
     "icons": [{"src": "./icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable"}],
 }
 
@@ -39,10 +45,13 @@ def generate_public_site(
     market_status: dict,
     us_markets: list[dict],
     narrative: dict,
+    daily_motto: dict,
+    motto_pool: list[dict],
     dual_list: list[dict],
     lin_df,
     daxia_list: list[dict],
     upcoming_exdiv: list[dict],
+    exdiv_all_months: list[dict],
     latest_map: dict,
     official_yield_map: dict,
     div_meta_df,
@@ -55,12 +64,16 @@ def generate_public_site(
     """輸出純公開靜態網站與 data.json（絕不含個人持股與暗號）"""
     os.makedirs(out_dir, exist_ok=True)
 
-    # 1. 整理恩如清單
     lin_list = []
     if lin_df is not None and not lin_df.empty:
         for _, r in lin_df.iterrows():
             vr = float(r.get("vol_ratio", 0) or 0)
-            close, ma20, wma20, high20 = float(r["close"]), float(r["ma20_d"]), float(r["wma20"]), float(r["high_20d_prev"])
+            close, ma20, wma20, high20 = (
+                float(r["close"]),
+                float(r["ma20_d"]),
+                float(r["wma20"]),
+                float(r["high_20d_prev"]),
+            )
             lin_list.append({
                 "stock_id": str(r["stock_id"]),
                 "name": str(r["name"]),
@@ -76,7 +89,6 @@ def generate_public_site(
                 ),
             })
 
-    # 2. 壓縮全台股快照（含官方殖利率 y，讓前端解鎖任意持股皆可雙視角診斷）
     market_snapshot = {}
     for sid, info in latest_map.items():
         c = info.get("close")
@@ -95,7 +107,6 @@ def generate_public_site(
             "y": round(float(off_y), 2) if off_y else 0.0,
         }
 
-    # 3. 整理 ETF／存股配息月份表
     dividend_meta_map = {}
     if div_meta_df is not None and not div_meta_df.empty:
         for _, r in div_meta_df.iterrows():
@@ -113,6 +124,8 @@ def generate_public_site(
         "market_date": market_date,
         "core_no_sell_ids": sorted(list(core_no_sell_ids)),
         "apps_script_base_url": apps_script_base_url.strip(),
+        "daily_motto": daily_motto,
+        "motto_pool": motto_pool,
         "market_status": market_status,
         "us_markets": us_markets,
         "narrative": narrative,
@@ -120,6 +133,7 @@ def generate_public_site(
         "lin_list": lin_list,
         "daxia_list": daxia_list,
         "upcoming_exdiv": upcoming_exdiv,
+        "exdiv_all_months": exdiv_all_months,
         "dividend_meta_map": dividend_meta_map,
         "market_snapshot": market_snapshot,
         "lessons": lessons,
@@ -140,4 +154,4 @@ def generate_public_site(
     with open(os.path.join(out_dir, ".nojekyll"), "w", encoding="utf-8") as f:
         f.write("")
 
-    print(f"已產出公開網站與資料至 {out_dir}/（已排除個人持股與暗號）", flush=True)
+    print(f"已產出莫蘭迪宣紙古風網站至 {out_dir}/", flush=True)
