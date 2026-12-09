@@ -1,11 +1,14 @@
 import pandas as pd
 
-# 原則不賣的核心存股代號（全站與 LINE 皆以這行作為單一來源）
+# ==============================================================================
+# 核心保護名單（單一來源：網頁版與 LINE 推播都會自動讀取這裡）
+# 寫在這裡的代號系統會鎖定「原則不賣」，避免短線波動把長期存股洗出場
+# ==============================================================================
 CORE_NO_SELL_IDS = {"0050", "0056", "00878", "00919"}
 
 
 def calc_market_status(taiex_df: pd.DataFrame) -> dict:
-    """計算林恩如大盤三色燈號與近 90 日走勢圖資料"""
+    """計算林恩如大盤三色燈號（對照 20 日月線與 100 日線）與近 90 日走勢圖資料"""
     df = taiex_df.sort_values("date").copy()
     df["close"] = pd.to_numeric(df["close"], errors="coerce")
     df = df.dropna(subset=["close"]).reset_index(drop=True)
@@ -20,6 +23,7 @@ def calc_market_status(taiex_df: pd.DataFrame) -> dict:
     change = close - prev_close
     change_pct = (change / prev_close * 100.0) if prev_close > 0 else 0.0
 
+    # 同時站上兩條線＝紅燈（多方）；同時跌破＝綠燈（空方）；介於中間＝黃燈（震盪）
     if close > ma20 and close > ma100:
         light_code, light_label = "red", "🔴 紅燈（多方趨勢：站上 20 日與 100 日均線）"
     elif close < ma20 and close < ma100:
@@ -51,7 +55,7 @@ def calc_market_status(taiex_df: pd.DataFrame) -> dict:
 
 
 def build_market_narrative(market_status: dict, us_markets: list[dict]) -> dict:
-    """翻譯台股與美股為白話局勢列點與今日結論（綠燈採選項 A）"""
+    """把大盤與美股數字翻譯成新手看得懂的白話局勢列點與今日結論（綠燈採選項 A）"""
     bullets = []
     lc, close, ma20, ma100 = (
         market_status["light_code"],
@@ -60,6 +64,7 @@ def build_market_narrative(market_status: dict, us_markets: list[dict]) -> dict:
         market_status["ma100"],
     )
 
+    # 1. 台股均線位置白話說明
     if lc == "red":
         bullets.append(
             f"台股收在 {close:,.0f} 點，站穩短期 20 日線（{ma20:,.0f}）與長期 100 日線（{ma100:,.0f}）上方，屬於多頭順風盤。"
@@ -74,6 +79,7 @@ def build_market_narrative(market_status: dict, us_markets: list[dict]) -> dict:
             f"台股收在 {close:,.0f} 點，{pos}（20 日線 {ma20:,.0f} / 100 日線 {ma100:,.0f}），屬於區間震盪盤，操作宜放慢分批。"
         )
 
+    # 2. 乖離率防追高提醒
     bias20 = (close - ma20) / ma20 * 100.0 if ma20 > 0 else 0.0
     if bias20 >= 4.0:
         bullets.append(f"大盤高出 20 日均線 {bias20:.1f}%，短線漲幅偏快，進場建議分批避免單筆追高。")
@@ -82,6 +88,7 @@ def build_market_narrative(market_status: dict, us_markets: list[dict]) -> dict:
     else:
         bullets.append(f"大盤距離 20 日均線約 {bias20:+.1f}%，乖離位置中性，無明顯過熱或超跌。")
 
+    # 3. 美股科技股連動白話解讀
     us_map = {m["key"]: m for m in us_markets if m.get("ok")}
     sox, tsm, ixic = us_map.get("SOX"), us_map.get("TSM"), us_map.get("IXIC")
     if sox or tsm:
@@ -104,6 +111,7 @@ def build_market_narrative(market_status: dict, us_markets: list[dict]) -> dict:
     else:
         bullets.append("昨晚美股暫無最新變動（可能休市），今日以台股自身均線趨勢為主。")
 
+    # 4. 依紅黃綠燈給出資金節奏結論
     if lc == "red":
         c_code, c_title = "buy", "偏多順風：今日適合依計畫分批買入"
         c_desc = "紅燈環境下，優先配約 70% 給落入便宜區的庫存存股，餘力約 30% 關注雙軌共鳴或恩如起漲股。"
@@ -118,7 +126,7 @@ def build_market_narrative(market_status: dict, us_markets: list[dict]) -> dict:
 
 
 def compute_indicators(daily_df: pd.DataFrame) -> pd.DataFrame:
-    """計算單檔股票的 20 日均線、20 週均線、5 日均量與近 20 日前高"""
+    """計算單檔股票的 20 日均線、20 週均線（週五收盤重採樣）、5 日均量與近 20 日前高"""
     df = daily_df.sort_values("date").copy()
     df["date_dt"] = pd.to_datetime(df["date"])
     df = df.set_index("date_dt")
@@ -139,17 +147,17 @@ def compute_indicators(daily_df: pd.DataFrame) -> pd.DataFrame:
 
 
 def scan_lin_enru_entry(latest_df: pd.DataFrame) -> pd.DataFrame:
-    """全台股掃描林恩如右側波段起漲池"""
+    """全台股掃描：林恩如右側波段起漲池（量能、均線、創高四重過濾）"""
     if latest_df.empty:
         return pd.DataFrame()
     cond = (
-        (latest_df["vol_ma5"] >= 500_000)
-        & (latest_df["close"] >= 10)
-        & (latest_df["close"] > latest_df["wma20"])
-        & (latest_df["wma20_up"] == True)
-        & (latest_df["close"] > latest_df["ma20_d"])
-        & (latest_df["close"] > latest_df["high_20d_prev"])
-        & (latest_df["volume"] >= latest_df["vol_ma5"] * 1.5)
+        (latest_df["vol_ma5"] >= 500_000)                  # 5 日均量 >= 500 張（避免買到沒人交易的冷門股）
+        & (latest_df["close"] >= 10)                       # 排除 10 元以下低價雞蛋水餃股
+        & (latest_df["close"] > latest_df["wma20"])        # 站上 20 週生命線
+        & (latest_df["wma20_up"] == True)                  # 20 週生命線向上翻揚
+        & (latest_df["close"] > latest_df["ma20_d"])       # 站上 20 日月線
+        & (latest_df["close"] > latest_df["high_20d_prev"])  # 突破近 20 日高點
+        & (latest_df["volume"] >= latest_df["vol_ma5"] * 1.5)  # 成交量放大至平時 1.5 倍以上
     )
     res = latest_df[cond].copy()
     if res.empty:
@@ -163,7 +171,7 @@ def scan_daxia_all_tw(
     official_yield_map: dict,
     div_meta_df: pd.DataFrame,
 ) -> list[dict]:
-    """大俠心法：整合全台股官方殖利率表與 ETF 預估表，自動掃描高息便宜池"""
+    """大俠心法：整合全台股官方殖利率表與自動推算之 ETF 股利，自動掃描高息便宜池"""
     meta_map = {}
     if div_meta_df is not None and not div_meta_df.empty:
         for _, r in div_meta_df.iterrows():
@@ -172,7 +180,7 @@ def scan_daxia_all_tw(
     candidates = []
     seen = set()
 
-    # 1. 先評估 ETF／重點關注存股（來自 dividend_meta.csv）
+    # 1. 評估流動性佳之 ETF／核心存股
     for sid, r in meta_map.items():
         info = latest_map.get(sid)
         if not info or float(info.get("close", 0) or 0) <= 0:
@@ -199,17 +207,17 @@ def scan_daxia_all_tw(
             zone = "便宜區"
             score = 3 if is_black_k else 2
             reason = (
-                f"預估年股利 {est_div:.2f} 元（{freq}），換算預估殖利率達 {est_y_pct:.2f}%，"
+                f"近一年累計配息約 {est_div:.2f} 元（{freq}），換算殖利率達 {est_y_pct:.2f}%，"
                 + ("且昨日收黑 K 回檔，符合大俠『逢綠分批撿』節奏。" if is_black_k else "已進入高息便宜區，可列入分批口袋。")
             )
         elif est_y_pct >= 4.2:
             zone = "合理區"
             score = 0
-            reason = f"預估殖利率 {est_y_pct:.2f}%（{freq}）屬合理區間，不急著追買，等拉回再撿。"
+            reason = f"換算殖利率 {est_y_pct:.2f}%（{freq}）屬合理區間，不急著追買，等拉回再撿。"
         else:
             zone = "偏貴區"
             score = -1
-            reason = f"預估殖利率 {est_y_pct:.2f}% 偏低，先觀望把資金留給更便宜標的。"
+            reason = f"換算殖利率 {est_y_pct:.2f}% 偏低，先觀望把資金留給更便宜標的。"
 
         if score >= 0:
             candidates.append({
@@ -223,14 +231,14 @@ def scan_daxia_all_tw(
                 "est_yield_pct": round(est_y_pct, 2),
                 "pe": 0.0,
                 "pay_months": pay_months,
-                "yield_source": f"預估表（{freq}）",
+                "yield_source": f"近一年配息統計（{freq}）",
                 "is_black_k": is_black_k,
                 "zone": zone,
                 "score": score,
                 "reason": reason,
             })
 
-    # 2. 全台股自動掃描官方殖利率表（排除已處理者、過濾流動性與極端異常值）
+    # 2. 全台股自動掃描證交所／櫃買中心官方殖利率表
     auto_stocks = []
     for sid, off in official_yield_map.items():
         if sid in seen:
@@ -279,14 +287,13 @@ def scan_daxia_all_tw(
         })
 
     auto_stocks.sort(key=lambda x: (x["score"], x["est_yield_pct"]), reverse=True)
-    # 合併：保留重點 ETF／存股（便宜與合理）＋全台股自動掃描前 15 檔
     merged = candidates + auto_stocks[:15]
     merged.sort(key=lambda x: (x["score"], x["est_yield_pct"]), reverse=True)
     return merged[:25]
 
 
 def scan_dual_resonance(lin_df: pd.DataFrame, daxia_list: list[dict], latest_map: dict) -> list[dict]:
-    """雙軌共鳴：同時符合恩如均線趨勢向上 ＋ 大俠高息便宜區"""
+    """雙軌共鳴：同時符合林恩如趨勢向上 ＋ 大俠高息便宜區"""
     lin_ids = set(lin_df["stock_id"].astype(str)) if (lin_df is not None and not lin_df.empty) else set()
     lin_map = lin_df.set_index("stock_id").to_dict(orient="index") if (lin_df is not None and not lin_df.empty) else {}
 
@@ -325,13 +332,135 @@ def scan_dual_resonance(lin_df: pd.DataFrame, daxia_list: list[dict], latest_map
     return resonance[:12]
 
 
+# ==============================================================================
+# 【本次新增】⚡ 除息填息快打雷達（雙工法 4 道安全濾網＋手續費損益兩平試算）
+# 用途：針對未來 3～14 天即將除息的股票，挑出「趨勢偏多且有息收保護」的標的，
+#       同時試算買賣手續費＋證交稅後的損益兩平價，並在大盤綠燈時強制發出警語。
+# ==============================================================================
+def scan_exdiv_radar(
+    upcoming_exdiv: list[dict],
+    latest_map: dict,
+    official_yield_map: dict,
+    div_map: dict,
+    market_status: dict,
+) -> list[dict]:
+    """掃描未來 3～14 天即將除息、且同時符合林恩如趨勢關與大俠息收關之標的"""
+    radar_list = []
+    if not upcoming_exdiv:
+        return radar_list
+
+    is_green = market_status.get("light_code") == "green"
+
+    for ev in upcoming_exdiv:
+        days_left = int(ev.get("days_left", -1))
+        # 第 1 道濾網：時間窗口只鎖定「未來 3～14 天」（太早資金閒置、前一天才買容易追高）
+        if not (3 <= days_left <= 14):
+            continue
+
+        sid = str(ev.get("stock_id", "")).strip()
+        info = latest_map.get(sid)
+        if not info:
+            continue
+
+        close = float(info.get("close", 0) or 0)
+        vol_ma5 = float(info.get("vol_ma5", 0) or 0)
+        ma20 = info.get("ma20_d")
+        wma20 = info.get("wma20")
+        wma20_up = bool(info.get("wma20_up", False))
+
+        # 基礎流動性防呆：排除股價 < 15 元或 5 日均量 < 300 張（怕除息後想賣賣不掉）
+        if close < 15 or vol_ma5 < 300_000:
+            continue
+        if pd.isna(ma20) or pd.isna(wma20):
+            continue
+        ma20, wma20 = float(ma20), float(wma20)
+
+        # 第 2 道濾網（林恩如趨勢關）：站上 20 日線與翻揚 20 週線，且乖離 <= 8% 防追高山頂
+        bias20 = (close - ma20) / ma20 * 100.0 if ma20 > 0 else 0.0
+        if not (close > ma20 and close > wma20 and wma20_up and bias20 <= 8.0):
+            continue
+
+        # 第 3 道濾網（大俠息收關）：估算年殖利率 >= 4.5%，一般個股本益比 <= 22 倍防炒作股
+        is_etf = sid.startswith("00")
+        off_info = official_yield_map.get(sid, {})
+        pe = float(off_info.get("pe", 0) or 0)
+
+        ann_div = float(div_map.get(sid, 0) or 0)
+        if ann_div > 0 and close > 0:
+            est_yield_pct = ann_div / close * 100.0
+        else:
+            est_yield_pct = float(off_info.get("yield_pct", 0) or 0)
+
+        if est_yield_pct < 4.5:
+            continue
+        if (not is_etf) and pe > 22.0:
+            continue
+
+        # 第 4 道防呆計算：一買一賣手續費＋證交稅（未打折上限估算，新手抓保守最安全）
+        # ETF 證交稅 0.1%，來回交易成本約 0.385%；一般個股證交稅 0.3%，來回成本約 0.585%
+        friction = 0.00385 if is_etf else 0.00585
+        cash_div = float(ev.get("cash_div", 0) or 0)
+        fee_per_share = close * friction
+
+        # 若官方已公告本次現金股利金額，試算「除息參考價」、「除息後至少要漲回多少才回本」與「停損防守價」
+        if cash_div > 0:
+            ex_ref_price = round(close - cash_div, 2)
+            # 參與除息後，賣出價 + 領到的股息 >= 買進價 + 來回交易成本，才算打平不虧錢
+            breakeven_after_ex = round(ex_ref_price + fee_per_share, 2)
+            stop_loss_ref = round(max(0.0, ma20 - cash_div), 2)
+        else:
+            ex_ref_price = None
+            breakeven_after_ex = None
+            stop_loss_ref = round(ma20, 2)
+
+        # 若選擇「除息前先賣（不領息只賺除息前拉抬）」，至少需漲過此價才扣完手續費與稅
+        breakeven_pre_ex = round(close + fee_per_share, 2)
+
+        enru_reason = (
+            f"站穩 20 日線（{ma20:.2f}）與翻揚 20 週線（{wma20:.2f}），距月線乖離僅 {bias20:+.1f}%（未過熱），具多頭填息動能。"
+        )
+        daxia_reason = (
+            f"估算年殖利率達 {est_yield_pct:.2f}%"
+            + (f"、本益比 {pe:.1f} 倍" if (not is_etf and pe > 0) else "（ETF 息收族群）")
+            + "，息收與基本面有撐，不易一除息就大崩。"
+        )
+
+        radar_list.append({
+            "stock_id": sid,
+            "name": str(ev.get("name") or info.get("name") or sid),
+            "is_etf": is_etf,
+            "ex_date": str(ev["ex_date"]),
+            "days_left": days_left,
+            "cash_div": round(cash_div, 4),
+            "close": round(close, 2),
+            "chg_pct": round(float(info.get("chg_pct", 0) or 0), 2),
+            "ma20": round(ma20, 2),
+            "wma20": round(wma20, 2),
+            "bias20": round(bias20, 1),
+            "est_yield_pct": round(est_yield_pct, 2),
+            "pe": round(pe, 1),
+            "cost_pct": round(friction * 100.0, 3),
+            "ex_ref_price": ex_ref_price,
+            "breakeven_after_ex": breakeven_after_ex,
+            "breakeven_pre_ex": breakeven_pre_ex,
+            "stop_loss_ref": stop_loss_ref,
+            "enru_reason": enru_reason,
+            "daxia_reason": daxia_reason,
+            "is_green_caution": is_green,
+        })
+
+    # 依「距離除息天數由近到遠、殖利率由高到低」排序，最多取前 15 檔
+    radar_list.sort(key=lambda x: (x["days_left"], -x["est_yield_pct"]))
+    return radar_list[:15]
+
+
 def evaluate_portfolio_for_line(
     portfolio_df: pd.DataFrame,
     latest_map: dict,
     div_map: dict,
     official_yield_map: dict,
 ) -> list[str]:
-    """僅供私人 LINE 推播：相容極簡 5 欄試算表，對一般持股提供恩如＋大俠雙視角提醒"""
+    """僅供私人 LINE 統計使用：相容極簡 5 欄試算表，對一般持股提供恩如＋大俠雙視角判斷"""
     if portfolio_df is None or portfolio_df.empty:
         return []
 
@@ -383,7 +512,6 @@ def evaluate_portfolio_for_line(
             else:
                 buckets["watch"].append(f"🛡️ [核心不賣] {sid} {name}｜收 {close:.2f}{pnl_str}｜安心續抱領息")
         else:
-            # 一般持股：雙視角判斷
             buy_th = float(target_buy) if (pd.notna(target_buy) and target_buy > 0) else 0.055
             sell_th = float(target_sell) if (pd.notna(target_sell) and target_sell > 0) else 0.035
             hit_stop = pnl_val is not None and pd.notna(stop_pct) and pnl_val <= stop_pct
