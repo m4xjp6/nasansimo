@@ -3,22 +3,25 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="theme-color" content="#110f0d" />
+  <meta name="theme-color" content="#f5f0e6" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <meta name="apple-mobile-web-app-title" content="🕯️" />
   <link rel="manifest" href="./manifest.json" />
   <link rel="icon" href="./icon.svg" type="image/svg+xml" />
   <link rel="apple-touch-icon" href="./icon.svg" />
-  <link rel="stylesheet" href="./style.css" />
+  <link rel="stylesheet" href="./style.css?v=morandi1" />
   <title>🕯️Nāsaṅsimo</title>
 </head>
 <body>
   <header class="hero">
     <div class="hero-inner">
       <div class="brand">
-        <div class="brand-title">🕯️Nāsaṅsimo</div>
-        <div class="brand-sub sans">開始推理吧・古風雙軌選股密卷</div>
+        <div class="brand-row">
+          <div class="brand-title">🕯️Nāsaṅsimo</div>
+          <span class="seal-stamp">營室守財</span>
+        </div>
+        <div class="brand-sub sans">室宿築庫・斗宿量祿・角宿生發｜雙魚娵訾星卷</div>
       </div>
       <div class="meta-pill sans" id="header-date">載入中...</div>
     </div>
@@ -27,6 +30,8 @@
   <main class="sans">
     <!-- ==================== 分頁 1：大盤局勢 ==================== -->
     <section id="tab1" class="tab-panel active">
+      <div class="motto-scroll" id="daily-motto-box"></div>
+
       <div class="card">
         <h2 class="card-title">
           <span>🏮 第一卷・台股大盤走勢與多空燈號</span>
@@ -35,9 +40,9 @@
         <div id="market-light-box" class="light-banner"></div>
         <div class="chart-wrap">
           <div class="chart-legend">
-            <span><i class="dot" style="background:#e5c158;"></i>加權指數收盤</span>
-            <span><i class="dot" style="background:#ef5b5b;"></i>20 日均線（月線）</span>
-            <span><i class="dot" style="background:#3eb478;"></i>100 日均線（近似 20 週線）</span>
+            <span><i class="dot" style="background:#9c7b42;"></i>加權指數收盤</span>
+            <span><i class="dot" style="background:#b85a4f;"></i>20 日均線（月線）</span>
+            <span><i class="dot" style="background:#4d7367;"></i>100 日均線（近似 20 週線）</span>
           </div>
           <div id="taiex-chart"></div>
         </div>
@@ -52,7 +57,7 @@
       <div class="card">
         <h2 class="card-title">
           <span>🗓️ 近 14 天除息快報（避免誤把除息跳空當大跌）</span>
-          <button class="cta-btn secondary small" onclick="goTab('tab3','sub-cal')">看完整月曆</button>
+          <button class="cta-btn secondary small" onclick="goTab('tab3','sub-cal')">看全台股月曆</button>
         </h2>
         <div id="exdiv-14d-list"></div>
       </div>
@@ -113,7 +118,7 @@
       <div class="sub-tabs">
         <button class="sub-btn active" data-sub="sub-hold" onclick="switchSub('tab3','sub-hold')">📦 庫存總覽</button>
         <button class="sub-btn" data-sub="sub-sell" onclick="switchSub('tab3','sub-sell')">⚖️ 今日賣股計畫</button>
-        <button class="sub-btn" data-sub="sub-cal" onclick="switchSub('tab3','sub-cal')">📅 完整除息月曆</button>
+        <button class="sub-btn" data-sub="sub-cal" onclick="switchSub('tab3','sub-cal')">📅 全台股除息月曆</button>
       </div>
 
       <div id="vault-status-bar"></div>
@@ -136,11 +141,8 @@
 
       <div id="sub-cal" class="sub-panel">
         <div class="card">
-          <h2 class="card-title"><span>📅 完整除息月曆</span></h2>
-          <div class="filter-pills" id="cal-mode-pills">
-            <button class="pill-btn active" data-mode="my" onclick="setCalMode('my')">🗓️ 我的 12 個月領息月曆</button>
-            <button class="pill-btn" data-mode="all" onclick="setCalMode('all')">📋 全台股除息公告總表</button>
-          </div>
+          <h2 class="card-title"><span>📅 全台股 1～12 月除息月曆（自動追蹤未來 60 天公告）</span></h2>
+          <p class="desc-txt">未來 60 天內證交所／櫃買中心最新公告會自動置頂標記；各月份另整合過去 1 年全台股往年慣例，全程零手動維護。</p>
           <div id="div-calendar-box"></div>
         </div>
       </div>
@@ -150,7 +152,7 @@
     <section id="tab4" class="tab-panel">
       <div class="card">
         <h2 class="card-title"><span>📖 第四卷・超級小白投資手札</span></h2>
-        <input id="lesson-search" class="text-input full-w" type="text" placeholder="🔍 搜尋關鍵字（例如：均線、除息、殖利率、美股）..." oninput="renderLessons()" />
+        <input id="lesson-search" class="text-input full-w" style="margin-bottom:10px;padding-right:12px;" type="text" placeholder="🔍 搜尋關鍵字（例如：均線、除息、殖利率、美股）..." oninput="renderLessons()" />
         <div class="filter-pills" id="lesson-pills"></div>
         <div id="lesson-list"></div>
       </div>
@@ -172,6 +174,6 @@
     </button>
   </nav>
 
-  <script src="./app.js"></script>
+  <script src="./app.js?v=morandi1"></script>
 </body>
 </html>
