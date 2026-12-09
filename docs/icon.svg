@@ -1,17 +1,22 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
   <defs>
-    <radialGradient id="g" cx="50%" cy="35%" r="60%">
-      <stop offset="0%" stop-color="#f7d774"/>
-      <stop offset="45%" stop-color="#c9962b"/>
-      <stop offset="100%" stop-color="#14110e"/>
+    <radialGradient id="glow" cx="50%" cy="34%" r="55%">
+      <stop offset="0%" stop-color="#e8b86d"/>
+      <stop offset="55%" stop-color="#c9826c" stop-opacity="0.35"/>
+      <stop offset="100%" stop-color="#f5f0e6" stop-opacity="0"/>
     </radialGradient>
   </defs>
-  <rect width="512" height="512" rx="112" fill="#14110e"/>
-  <rect x="24" y="24" width="464" height="464" rx="92" fill="none" stroke="#c9962b" stroke-width="10" stroke-opacity="0.65"/>
-  <circle cx="256" cy="210" r="145" fill="url(#g)" fill-opacity="0.28"/>
-  <path d="M256 104 C282 146 296 172 284 202 C276 220 266 228 256 228 C246 228 236 220 228 202 C216 172 230 146 256 104 Z" fill="#f7d774"/>
-  <path d="M256 146 C269 168 274 185 267 200 C264 208 260 212 256 212 C252 212 248 208 245 200 C238 185 243 168 256 146 Z" fill="#fff6d6"/>
-  <rect x="220" y="242" width="72" height="148" rx="14" fill="#d9c6a3" stroke="#9e7f2c" stroke-width="6"/>
-  <path d="M220 264 Q244 278 256 264 Q270 254 292 268 L292 248 Q256 238 220 248 Z" fill="#f5ead4"/>
-  <ellipse cx="256" cy="398" rx="88" ry="18" fill="#c9962b" fill-opacity="0.85"/>
+  <rect width="512" height="512" rx="112" fill="#f5f0e6"/>
+  <rect x="24" y="24" width="464" height="464" rx="92" fill="none" stroke="#9c7b42" stroke-width="10" stroke-opacity="0.72"/>
+  <rect x="40" y="40" width="432" height="432" rx="78" fill="none" stroke="#5a7a70" stroke-width="4" stroke-opacity="0.45"/>
+  <circle cx="256" cy="200" r="140" fill="url(#glow)"/>
+  <circle cx="132" cy="128" r="5" fill="#9c7b42" fill-opacity="0.7"/>
+  <circle cx="384" cy="134" r="6" fill="#5a7a70" fill-opacity="0.7"/>
+  <circle cx="352" cy="100" r="4" fill="#b2584c" fill-opacity="0.7"/>
+  <path d="M256 100 C282 142 294 170 282 200 C274 218 266 226 256 226 C246 226 238 218 230 200 C218 170 230 142 256 100 Z" fill="#c97952"/>
+  <path d="M256 140 C268 164 274 182 266 198 C262 206 259 210 256 210 C253 210 250 206 246 198 C238 182 244 164 256 140 Z" fill="#f7dca4"/>
+  <rect x="220" y="240" width="72" height="146" rx="14" fill="#fcfaf5" stroke="#9c7b42" stroke-width="6"/>
+  <path d="M220 264 Q244 278 256 264 Q270 254 292 268 L292 246 Q256 236 220 246 Z" fill="#ede4d3"/>
+  <ellipse cx="256" cy="396" rx="90" ry="18" fill="#5a7a70"/>
+  <ellipse cx="256" cy="392" rx="70" ry="10" fill="#9c7b42" fill-opacity="0.8"/>
 </svg>

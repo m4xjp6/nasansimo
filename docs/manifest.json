@@ -1,11 +1,11 @@
 {
   "name": "🕯️Nāsaṅsimo",
   "short_name": "🕯️",
-  "description": "開始推理吧・古風雙軌選股密卷",
+  "description": "營室守財・古風莫蘭迪雙軌選股星卷",
   "start_url": "./index.html",
   "display": "standalone",
-  "background_color": "#110f0d",
-  "theme_color": "#110f0d",
+  "background_color": "#f5f0e6",
+  "theme_color": "#f5f0e6",
   "icons": [
     {
       "src": "./icon.svg",
