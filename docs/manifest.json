@@ -1,0 +1,17 @@
+{
+  "name": "🕯️Nāsaṅsimo",
+  "short_name": "🕯️",
+  "description": "開始推理吧・古風雙軌選股密卷",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#110f0d",
+  "theme_color": "#110f0d",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
