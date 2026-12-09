@@ -1,0 +1,40 @@
+name: Daily TW Stock Monitor
+
+on:
+  schedule:
+    - cron: '20 0 * * 1-5'   # 台灣時間 週一至週五 08:20（盤前預警）
+  workflow_dispatch:         # 允許手動點擊測試
+
+permissions:
+  contents: write
+
+jobs:
+  run-monitor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run stock scanner, build public site & send LINE alert
+        env:
+          PORTFOLIO_SHEET_URL: ${{ secrets.PORTFOLIO_SHEET_URL }}
+          LINE_CHANNEL_ACCESS_TOKEN: ${{ secrets.LINE_CHANNEL_ACCESS_TOKEN }}
+          LINE_USER_ID: ${{ secrets.LINE_USER_ID }}
+        run: python main.py
+
+      - name: Commit updated data & public web dashboard
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add data/*.parquet docs/
+          git diff --staged --quiet || git commit -m "chore: update daily TW market and ancient web dashboard"
+          git push
