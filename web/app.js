@@ -75,7 +75,6 @@ async function initApp() {
     renderLessons();
     renderPrivateViews();
 
-    // 若此裝置先前有勾選記住暗號，自動靜默連線 Google 試算表解鎖
     const remembered = localStorage.getItem("nasansimo_vault_key");
     if (remembered) unlockVaultDirect(remembered, false);
   } catch (err) {
@@ -763,7 +762,7 @@ function renderPortfolioOverview() {
   `).join("");
 }
 
-/* ==================== 今日買股配置（含綠燈選項 A） ==================== */
+/* ==================== 今日買股配置（綠燈選項 A） ==================== */
 function renderBuyPlanLocked() {
   const lc = DATA.market_status.light_code;
   const ruleText = lc === "red"
@@ -987,25 +986,62 @@ function renderSellPlanUnlocked() {
   box.innerHTML = html;
 }
 
-/* ==================== 全台股 1～12 月除息月曆 ＋ 【本次新增】除息填息快打雷達 ==================== */
+/* ==================== 全台股 1～12 月除息月曆 ＋ 除息填息快打雷達 ==================== */
 function setCalTab(tab) {
   activeCalTab = tab;
   renderDividendCalendar();
 }
 
-// 【本次新增】專門渲染「⚡ 除息填息快打雷達」內容（雙工法原因＋手續費損益兩平價＋綠燈煞車）
+// 彙整 1~12 月全台股除息分桶資料（供月曆外殼與搜尋結果共用）
+function buildExDivBuckets() {
+  const upcoming60 = (DATA.upcoming_exdiv || []).filter((x) => x.days_left >= 0 && x.days_left <= 60);
+  const allMonths = DATA.exdiv_all_months || [];
+  const monthBuckets = Array.from({ length: 12 }, () => new Map());
+
+  allMonths.forEach((item) => {
+    const ms = String(item.m || "").split(";").map((s) => parseInt(s, 10)).filter((n) => n >= 1 && n <= 12);
+    ms.forEach((m) => {
+      monthBuckets[m - 1].set(item.sid, {
+        stock_id: item.sid,
+        name: item.n,
+        announced: false,
+        ex_date: "",
+        days_left: 999,
+        cash_div: item.d || 0
+      });
+    });
+  });
+
+  upcoming60.forEach((u) => {
+    const m = parseInt(String(u.ex_date || "").slice(5, 7), 10);
+    if (m >= 1 && m <= 12) {
+      const prev = monthBuckets[m - 1].get(u.stock_id);
+      monthBuckets[m - 1].set(u.stock_id, {
+        stock_id: u.stock_id,
+        name: u.name || (prev ? prev.name : u.stock_id),
+        announced: true,
+        ex_date: u.ex_date,
+        days_left: u.days_left,
+        cash_div: u.cash_div > 0 ? u.cash_div : (prev ? prev.cash_div : 0)
+      });
+    }
+  });
+
+  const ownedMap = {};
+  (vaultState.evaluated || []).forEach((x) => { ownedMap[x.stock_id] = x; });
+  return { upcoming60, monthBuckets, ownedMap };
+}
+
 function renderExDivRadarSection(ownedMap) {
   const radar = DATA.exdiv_radar || [];
   const isGreen = DATA.market_status.light_code === "green";
 
-  // 綠燈強制警告（空頭貼息風險最高，提醒新手僅觀察勿搶短）
   const greenWarn = isGreen
     ? `<div class="notice-green">🟢 <strong>綠燈煞車警報：</strong>目前台股處於空方綠燈，市場追價意願低、除息後極易「貼息套牢」。以下名單今日<strong>僅供觀察練習，切勿衝動進場搶短</strong>！</div>`
     : `<div class="mini-box" style="margin-bottom:12px;font-size:0.83rem;">
-         💡 <strong>除息短打新手須知：</strong>除息當天股價會直接扣除配息金額，必須「漲回填息並超過交易手續費＋證交稅」才算真賺錢；也可觀察除息前若已有拉抬，於除息前一日先行獲利了結（免參與除息）。
+         💡 <strong>除息短打新手須知：</strong>除息當天股價會直接扣除配息金額，必須「漲回填息並超過交易手續費＋證交稅」才算真賺錢；也可觀察除息前若已有拉抬，於除息前一日先行獲利了結。
        </div>`;
 
-  // 4 道雙工法篩選標準說明卡
   const rulesCard = `
     <div class="mini-box" style="margin-bottom:12px;font-size:0.8rem;color:var(--muted);">
       <strong class="gold">雙工法 4 道安全濾網：</strong>
@@ -1024,7 +1060,6 @@ function renderExDivRadarSection(ownedMap) {
 
   const cards = radar.map((x) => {
     const isOwned = !!ownedMap[x.stock_id];
-    // 組合交易成本與損益兩平試算說明
     let calcHtml = "";
     if (x.cash_div > 0 && x.ex_ref_price !== null) {
       calcHtml = `
@@ -1033,7 +1068,7 @@ function renderExDivRadarSection(ownedMap) {
           • 預估除息參考價：<strong>${fmtNum(x.ex_ref_price, 2)} 元</strong>（現價 ${fmtNum(x.close, 2)} － 股息 ${x.cash_div.toFixed(2)}）<br/>
           • 若參與除息：除息後股價至少須漲回 <strong class="txt-buy">${fmtNum(x.breakeven_after_ex, 2)} 元以上</strong> 才打平交易成本；漲回 <strong>${fmtNum(x.close, 2)} 元</strong> 才算完整填息賺滿股息。<br/>
           • 若除息前先賣（只賺除息前波段）：須漲破 <strong>${fmtNum(x.breakeven_pre_ex, 2)} 元</strong> 才開始獲利。<br/>
-          • 🛑 短打防守停損底線：除息後若跌破參考月線 <strong>${fmtNum(x.stop_loss_ref, 2)} 元</strong>，務必紀律退場，別把短線凹成套牢單。
+          • 🛑 短打防守停損底線：除息後若跌破參考月線 <strong>${fmtNum(x.stop_loss_ref, 2)} 元</strong>，務必紀律退場。
         </div>
       `;
     } else {
@@ -1079,51 +1114,15 @@ function renderExDivRadarSection(ownedMap) {
   return greenWarn + rulesCard + cards;
 }
 
+// 【本次修復】切換月份／解鎖時畫出上方按鈕與固定搜尋框；打字時只刷新下方 #cal-results-area，不再搶走游標焦點
 function renderDividendCalendar() {
   const box = document.getElementById("div-calendar-box");
   if (!box || !DATA) return;
 
   const nowMonth = new Date().getMonth() + 1;
-  const snap = DATA.market_snapshot || {};
-  const ownedMap = {};
-  (vaultState.evaluated || []).forEach((x) => { ownedMap[x.stock_id] = x; });
-
-  const upcoming60 = (DATA.upcoming_exdiv || []).filter((x) => x.days_left >= 0 && x.days_left <= 60);
+  const { upcoming60, monthBuckets, ownedMap } = buildExDivBuckets();
   const radarCount = (DATA.exdiv_radar || []).length;
-  const allMonths = DATA.exdiv_all_months || [];
 
-  // 統計 1~12 月全台股除息檔數並將未來 60 天官方已公告升級置頂
-  const monthBuckets = Array.from({ length: 12 }, () => new Map());
-  allMonths.forEach((item) => {
-    const ms = String(item.m || "").split(";").map((s) => parseInt(s, 10)).filter((n) => n >= 1 && n <= 12);
-    ms.forEach((m) => {
-      monthBuckets[m - 1].set(item.sid, {
-        stock_id: item.sid,
-        name: item.n,
-        announced: false,
-        ex_date: "",
-        days_left: 999,
-        cash_div: item.d || 0
-      });
-    });
-  });
-
-  upcoming60.forEach((u) => {
-    const m = parseInt(String(u.ex_date || "").slice(5, 7), 10);
-    if (m >= 1 && m <= 12) {
-      const prev = monthBuckets[m - 1].get(u.stock_id);
-      monthBuckets[m - 1].set(u.stock_id, {
-        stock_id: u.stock_id,
-        name: u.name || (prev ? prev.name : u.stock_id),
-        announced: true,
-        ex_date: u.ex_date,
-        days_left: u.days_left,
-        cash_div: u.cash_div > 0 ? u.cash_div : (prev ? prev.cash_div : 0)
-      });
-    }
-  });
-
-  // 若已解鎖私房庫存，順便試算個人全年預估現金股利
   let myAnnualBanner = "";
   if (vaultState.unlocked) {
     const annualCash = vaultState.evaluated.reduce((sum, x) => {
@@ -1140,7 +1139,6 @@ function renderDividendCalendar() {
     `;
   }
 
-  // 【本次新增】頂部快捷篩選鈕：加上「⚡ 除息填息快打雷達」
   const topPill = `
     <div class="filter-pills">
       <button class="pill-btn ${activeCalTab === "upcoming60" ? "active" : ""}" onclick="setCalTab('upcoming60')">
@@ -1167,13 +1165,53 @@ function renderDividendCalendar() {
     `;
   }).join("") + `</div>`;
 
-  // 若切換到「⚡ 除息填息快打雷達」，直接顯示專屬雙工法診斷卡片
   if (activeCalTab === "radar") {
     box.innerHTML = myAnnualBanner + topPill + monthButtons + renderExDivRadarSection(ownedMap);
     return;
   }
 
-  // 否則顯示「未來 60 天已公告」或「指定月份全台股清單」
+  // 搜尋框與勾選項獨立放在外殼裡，輸入文字只觸發 onCalFilterChange() 更新下方清單
+  const filterBar = `
+    <div class="search-bar-row">
+      <input id="cal-search-input" class="text-input" style="flex:1;min-width:190px;padding-right:12px;" type="text"
+        placeholder="🔍 搜尋全台股代號或名稱（例：00919、2330）..."
+        value="${calSearchKw.replace(/"/g, "&quot;")}"
+        oninput="onCalFilterChange()" />
+      <label style="display:inline-flex;align-items:center;gap:5px;font-size:0.82rem;cursor:pointer;">
+        <input id="cal-chk-hy" type="checkbox" ${calOnlyHighYield ? "checked" : ""} onchange="onCalFilterChange()" />
+        殖利率 ≥ 5%
+      </label>
+      ${vaultState.unlocked ? `
+        <label style="display:inline-flex;align-items:center;gap:5px;font-size:0.82rem;cursor:pointer;">
+          <input id="cal-chk-owned" type="checkbox" ${calOnlyOwned ? "checked" : ""} onchange="onCalFilterChange()" />
+          只看我的庫存
+        </label>
+      ` : ""}
+    </div>
+  `;
+
+  box.innerHTML = myAnnualBanner + topPill + monthButtons + filterBar + `<div id="cal-results-area"></div>`;
+  renderCalResultsList();
+}
+
+// 【本次修復】打字或切換勾選項時只更新下方結果，不重建搜尋框，連續輸入順暢不中斷
+function onCalFilterChange() {
+  const inp = document.getElementById("cal-search-input");
+  const hy = document.getElementById("cal-chk-hy");
+  const own = document.getElementById("cal-chk-owned");
+  if (inp) calSearchKw = inp.value;
+  if (hy) calOnlyHighYield = hy.checked;
+  if (own) calOnlyOwned = own.checked;
+  renderCalResultsList();
+}
+
+function renderCalResultsList() {
+  const area = document.getElementById("cal-results-area");
+  if (!area || !DATA) return;
+
+  const snap = DATA.market_snapshot || {};
+  const { upcoming60, monthBuckets, ownedMap } = buildExDivBuckets();
+
   let list = [];
   if (activeCalTab === "upcoming60") {
     list = upcoming60.map((u) => ({
@@ -1209,25 +1247,6 @@ function renderDividendCalendar() {
     return b.yPct - a.yPct;
   });
 
-  const filterBar = `
-    <div class="search-bar-row">
-      <input class="text-input" style="flex:1;min-width:190px;padding-right:12px;" type="text"
-        placeholder="🔍 搜尋全台股代號或名稱（例：00919、2330）..."
-        value="${calSearchKw.replace(/"/g, "&quot;")}"
-        oninput="calSearchKw=this.value; renderDividendCalendar();" />
-      <label style="display:inline-flex;align-items:center;gap:5px;font-size:0.82rem;cursor:pointer;">
-        <input type="checkbox" ${calOnlyHighYield ? "checked" : ""} onchange="calOnlyHighYield=this.checked; renderDividendCalendar();" />
-        殖利率 ≥ 5%
-      </label>
-      ${vaultState.unlocked ? `
-        <label style="display:inline-flex;align-items:center;gap:5px;font-size:0.82rem;cursor:pointer;">
-          <input type="checkbox" ${calOnlyOwned ? "checked" : ""} onchange="calOnlyOwned=this.checked; renderDividendCalendar();" />
-          只看我的庫存
-        </label>
-      ` : ""}
-    </div>
-  `;
-
   const titleLabel = activeCalTab === "upcoming60"
     ? `未來 60 天全市場已公告除息（共 ${enriched.length} 檔）`
     : `${activeCalTab} 月全台股除息名單（共 ${enriched.length} 檔，最多顯示前 100 筆；善用搜尋可秒查個股）`;
@@ -1257,13 +1276,7 @@ function renderDividendCalendar() {
       </div>
     `).join("");
 
-  box.innerHTML =
-    myAnnualBanner +
-    topPill +
-    monthButtons +
-    filterBar +
-    `<div class="muted" style="font-size:0.81rem;margin-bottom:10px;">${titleLabel}</div>` +
-    rowsHtml;
+  area.innerHTML = `<div class="muted" style="font-size:0.81rem;margin-bottom:10px;">${titleLabel}</div>` + rowsHtml;
 }
 
 /* ==================== 分頁 4：新手教學卡片 ==================== */
