@@ -1,3 +1,23 @@
+# -*- coding: utf-8 -*-
+"""
+================================================================================
+Nāsaṅsimo 每日盤前自動化總指揮 (main.py)
+================================================================================
+【執行時機】
+  由 .github/workflows/daily_monitor.yml 於台灣時間週一至週五 08:20 自動執行
+  （也可在 GitHub Actions 手動點擊 Run workflow 立即測試）。
+
+【每日工作流程】
+  1. 抓取上市櫃最新交易日收盤價量與大盤指數，更新滾動歷史 parquet 檔。
+  2. 計算全台股均線（5 日、20 日月線、20 週生命線）與正乖離率。
+  3. 抓取盤前四風向：美股（那斯達克、道瓊、費半、標普 500、台積電 ADR）、
+     VIX 恐慌指數、台指期夜盤（含日期防呆）、三大法人買賣超、官方殖利率與除息預告。
+  4. 執行雙軌共鳴／恩如劍譜／大俠心法／除息填息快打雷達，並抽出推薦池 30 日迷你走勢。
+  5. 透過 report_gen.py 產出純公開網站（docs/）並同步 web/ 前端正本。
+  6. 透過 Apps Script 暗號讀取個人試算表，計算 5:3:2 損比紅燈與買賣總數，推播 LINE 盤前戰情。
+================================================================================
+"""
+
 import json
 import os
 import random
@@ -10,26 +30,30 @@ import yfinance as yf
 
 from strategies import (
     CORE_NO_SELL_IDS,
+    VIX_HIGH_THRESHOLD,
     calc_market_status,
     build_market_narrative,
     compute_indicators,
     scan_lin_enru_entry,
     scan_daxia_all_tw,
     scan_dual_resonance,
-    scan_exdiv_radar,               # 【本次新增】匯入除息填息快打雷達
+    scan_exdiv_radar,
     evaluate_portfolio_for_line,
 )
 from report_gen import generate_public_site
 
+# ==============================================================================
+# 一、路徑與基礎常數設定
+# ==============================================================================
 TW_TZ = timezone(timedelta(hours=8))
 DAILY_PARQUET = "data/tw_daily.parquet"
 TAIEX_PARQUET = "data/taiex_daily.parquet"
 EXDIV_HIST_PARQUET = "data/exdiv_history.parquet"
-DIVIDEND_CSV = "data/dividend_meta.csv"   # 刪除後程式會自動改用歷史除息紀錄加總推算，不會報錯
+DIVIDEND_CSV = "data/dividend_meta.csv"   # 選配覆寫檔；刪除後會自動用歷史除息加總推算
 LESSONS_JSON = "data/lessons.json"
 HEADERS = {"User-Agent": "Mozilla/5.0"}
 
-# 內建古風守財箴言庫（免使用者手動建立，每日自動輪播）
+# 內建古風守財箴言庫（每日隨機抽一則顯示於首頁與 LINE 戰情）
 WEALTH_MOTTO_POOL = [
     {"text": "營室築庫，貴在守恒；不追無名之漲，只納有度之財。", "source": "室宿守財心法"},
     {"text": "南斗量祿，盈虧有數；留得六分閒銀，方能靜候良機。", "source": "斗宿財庫箴言"},
@@ -58,8 +82,11 @@ WEALTH_MOTTO_POOL = [
 ]
 
 
+# ==============================================================================
+# 二、共用格式轉換小工具
+# ==============================================================================
 def is_stock_or_etf(sid: str) -> bool:
-    """只保留 4 碼一般上市櫃個股與 00 開頭 ETF（排除大量權證與可轉債）"""
+    """只保留 4 碼一般上市櫃個股與 00 開頭 ETF（排除權證與可轉債）"""
     if len(sid) == 4 and sid.isdigit():
         return True
     if sid.startswith("00") and 4 <= len(sid) <= 6:
@@ -82,12 +109,16 @@ def roc_to_ad_date(date_str: str) -> str:
 
 
 def to_float(val) -> float:
+    """安全轉小數，濾除千分位逗號與百分號"""
     try:
-        return float(str(val).replace(",", "").strip())
+        return float(str(val).replace(",", "").replace("%", "").replace("+", "").strip())
     except (ValueError, TypeError):
         return float("nan")
 
 
+# ==============================================================================
+# 三、外部資料抓取模組（台股收盤、美股＋VIX、台指期夜盤、三大法人、殖利率、除息）
+# ==============================================================================
 def fetch_daily_motto() -> dict:
     """隨機抽一則守財箴言，並自動連線今日詩詞抓一句古卷雅句"""
     pick = dict(random.choice(WEALTH_MOTTO_POOL))
@@ -155,6 +186,102 @@ def fetch_today_tw_market() -> tuple[str, pd.DataFrame]:
     return market_date, pd.DataFrame(rows).dropna(subset=["close", "volume"])
 
 
+def fetch_institutional_map(market_date: str) -> dict:
+    """
+    【新增】抓取最新交易日全市場「三大法人買賣超」（上市 T86 ＋ 上櫃 OpenAPI）。
+    回傳格式：{ "2330": {"f": 外資買賣超張數, "t": 投信買賣超張數}, ... }
+    任何單邊 API 逾時都會安全略過，絕不影響主流程。
+    """
+    insti_map = {}
+
+    # 1. 上市（證交所 T86 個股三大法人買賣超，單位：股 -> 除以 1000 換算成張）
+    try:
+        ymd = market_date.replace("-", "")
+        r = requests.get(
+            "https://www.twse.com.tw/rwd/zh/fund/T86",
+            params={"date": ymd, "selectType": "ALLBUT0999", "response": "json"},
+            headers=HEADERS,
+            timeout=25,
+        )
+        if r.ok:
+            j = r.json()
+            fields = [str(f).replace("\n", "").strip() for f in (j.get("fields") or [])]
+            data_rows = j.get("data") or []
+            if fields and data_rows:
+                idx_sid = next((i for i, f in enumerate(fields) if "證券代號" in f or "代號" in f), 0)
+                idx_f_main = next((i for i, f in enumerate(fields) if "外陸資買賣超股數" in f), -1)
+                idx_f_dlr = next((i for i, f in enumerate(fields) if "外資自營商買賣超股數" in f), -1)
+                if idx_f_main < 0:
+                    idx_f_main = next((i for i, f in enumerate(fields) if "外資" in f and "買賣超" in f), -1)
+                idx_trust = next((i for i, f in enumerate(fields) if "投信買賣超股數" in f or ("投信" in f and "買賣超" in f)), -1)
+
+                for row in data_rows:
+                    if len(row) <= idx_sid:
+                        continue
+                    sid = str(row[idx_sid]).strip()
+                    if not is_stock_or_etf(sid):
+                        continue
+                    f_shares = 0.0
+                    if 0 <= idx_f_main < len(row):
+                        v = to_float(row[idx_f_main])
+                        if pd.notna(v):
+                            f_shares += v
+                    if 0 <= idx_f_dlr < len(row):
+                        v = to_float(row[idx_f_dlr])
+                        if pd.notna(v):
+                            f_shares += v
+                    t_shares = 0.0
+                    if 0 <= idx_trust < len(row):
+                        v = to_float(row[idx_trust])
+                        if pd.notna(v):
+                            t_shares = v
+
+                    f_lots, t_lots = int(round(f_shares / 1000.0)), int(round(t_shares / 1000.0))
+                    if f_lots != 0 or t_lots != 0:
+                        insti_map[sid] = {"f": f_lots, "t": t_lots}
+    except Exception as e:
+        print(f"上市三大法人 T86 略過：{e}", flush=True)
+
+    # 2. 上櫃（櫃買中心 OpenAPI 個股三大法人買賣超，動態匹配欄位名稱以防官方微調大小寫）
+    try:
+        r = requests.get(
+            "https://www.tpex.org.tw/openapi/v1/tpex_3insti_daily_trading",
+            headers=HEADERS,
+            timeout=25,
+        )
+        if r.ok:
+            rows_tpex = r.json()
+            if isinstance(rows_tpex, list) and rows_tpex:
+                sample_keys = list(rows_tpex[0].keys())
+                k_sid = next((k for k in sample_keys if k in ("SecuritiesCompanyCode", "Code") or "code" in k.lower()), None)
+                # 優先找外資及陸資買賣超合計，其次找一般外資買賣超
+                k_f = next(
+                    (k for k in sample_keys if "foreign" in k.lower() and ("net" in k.lower() or "diff" in k.lower()) and "dealer" not in k.lower()),
+                    next((k for k in sample_keys if "外資" in k and "買賣超" in k), None),
+                )
+                k_t = next(
+                    (k for k in sample_keys if "trust" in k.lower() and ("net" in k.lower() or "diff" in k.lower())),
+                    next((k for k in sample_keys if "投信" in k and "買賣超" in k), None),
+                )
+
+                if k_sid:
+                    for item in rows_tpex:
+                        sid = str(item.get(k_sid, "")).strip()
+                        if not is_stock_or_etf(sid):
+                            continue
+                        f_v = to_float(item.get(k_f, 0)) if k_f else 0.0
+                        t_v = to_float(item.get(k_t, 0)) if k_t else 0.0
+                        f_lots = int(round((f_v if pd.notna(f_v) else 0.0) / 1000.0))
+                        t_lots = int(round((t_v if pd.notna(t_v) else 0.0) / 1000.0))
+                        if f_lots != 0 or t_lots != 0:
+                            insti_map[sid] = {"f": f_lots, "t": t_lots}
+    except Exception as e:
+        print(f"上櫃三大法人略過：{e}", flush=True)
+
+    print(f"三大法人籌碼整理完成：共 {len(insti_map)} 檔有效資料", flush=True)
+    return insti_map
+
+
 def fetch_official_yield_map() -> dict:
     """抓取證交所與櫃買中心官方本益比／殖利率總表（供大俠與除息雷達自動掃描）"""
     ymap = {}
@@ -194,12 +321,18 @@ def fetch_today_taiex() -> pd.DataFrame:
 
 
 def fetch_us_markets() -> list[dict]:
-    """抓取美股四大關鍵指標（那斯達克、費半、標普 500、台積電 ADR）"""
+    """
+    抓取盤前美股 5 大風向球 ＋ VIX 恐慌指數：
+      - IXIC (那斯達克)、DJI (道瓊)、SOX (費半)、GSPC (標普 500)、TSM (台積電 ADR)
+      - VIX  (恐慌指數：> 20 波動放大、< 20 相對穩定)
+    """
     targets = [
         ("IXIC", "^IXIC", "那斯達克 NASDAQ"),
+        ("DJI", "^DJI", "道瓊工業 DJI"),
         ("SOX", "^SOX", "費城半導體 SOX"),
         ("GSPC", "^GSPC", "標普 500 S&P500"),
         ("TSM", "TSM", "台積電 ADR"),
+        ("VIX", "^VIX", "VIX 恐慌指數"),
     ]
     results = []
     for key, sym, label in targets:
@@ -224,8 +357,82 @@ def fetch_us_markets() -> list[dict]:
     return results
 
 
+def fetch_taifex_night(now_tw: datetime) -> dict:
+    """
+    【新增】抓取期交所 OpenAPI「台指期（TX）近月夜盤（盤後時段）」收盤與漲跌。
+    內建日期防呆（僅採信近 5 天內資料）與外部查核備援連結，抓不到時絕不報錯。
+    """
+    fallback = {
+        "ok": False,
+        "label": "台指期夜盤（近月）",
+        "check_url": "https://www.wantgoo.com/futures/wtx&",
+        "taifex_url": "https://mis.taifex.com.tw/futures/AfterHoursSession/EquityIndices/FuturesDomestic/",
+    }
+    try:
+        r = requests.get("https://openapi.taifex.com.tw/v1/DailyMarketReportFut", headers=HEADERS, timeout=25)
+        if not r.ok:
+            return fallback
+        rows = r.json()
+        if not isinstance(rows, list) or not rows:
+            return fallback
+
+        # 篩選出近月單式台指期（Contract == TX，排除價差單 "/"）的盤後（夜盤）交易列
+        night_rows = []
+        for x in rows:
+            if str(x.get("Contract", "")).strip() != "TX":
+                continue
+            month_str = str(x.get("ContractMonth(Week)", "")).strip()
+            if not month_str or "/" in month_str:
+                continue
+            sess = str(x.get("TradingSession", "")).strip()
+            if "盤後" not in sess and "after" not in sess.lower():
+                continue
+            last_p = to_float(x.get("Last", x.get("Close")))
+            if pd.isna(last_p) or last_p <= 0:
+                continue
+            night_rows.append((month_str, x, last_p))
+
+        if not night_rows:
+            return fallback
+
+        # 依到期月份排序，取最近月合約
+        night_rows.sort(key=lambda t: t[0])
+        contract_month, best, last_p = night_rows[0]
+
+        trade_date = roc_to_ad_date(best.get("Date", ""))
+        if trade_date:
+            try:
+                d_obj = datetime.strptime(trade_date, "%Y-%m-%d").date()
+                if abs((now_tw.date() - d_obj).days) > 5:
+                    return fallback
+            except ValueError:
+                pass
+
+        chg = to_float(best.get("Change"))
+        chg_pct = to_float(best.get("%", best.get("ChangePct")))
+        if pd.isna(chg):
+            open_p = to_float(best.get("Open"))
+            chg = (last_p - open_p) if pd.notna(open_p) else 0.0
+        if pd.isna(chg_pct):
+            prev_p = last_p - chg
+            chg_pct = (chg / prev_p * 100.0) if prev_p > 0 else 0.0
+
+        return {
+            **fallback,
+            "ok": True,
+            "date": trade_date[5:] if len(trade_date) >= 10 else "",
+            "contract": f"TX {contract_month}",
+            "close": round(last_p, 0),
+            "change": round(chg, 0),
+            "change_pct": round(chg_pct, 2),
+        }
+    except Exception as e:
+        print(f"台指期夜盤 OpenAPI 略過（改顯示外部捷徑）：{e}", flush=True)
+        return fallback
+
+
 def fetch_upcoming_exdiv(today_dt: datetime) -> list[dict]:
-    """抓取證交所與櫃買中心未來 60 天（約 2 個月）內已公告之全市場除息預告"""
+    """抓取證交所與櫃買中心未來 60 天內已公告之全市場除息預告"""
     events, seen = [], set()
 
     def add_event(sid: str, name: str, ex_date: str, cash_div: float):
@@ -303,8 +510,7 @@ def refresh_and_build_exdiv_months(
             r = requests.get(url, headers=HEADERS, timeout=30)
             if r.ok:
                 j = r.json()
-                fields = j.get("fields", [])
-                data_rows = j.get("data", [])
+                fields, data_rows = j.get("fields", []), j.get("data", [])
                 idx_date = next((i for i, f in enumerate(fields) if "日期" in f), 0)
                 idx_sid = next((i for i, f in enumerate(fields) if "代號" in f), 1)
                 idx_name = next((i for i, f in enumerate(fields) if "名稱" in f), 2)
@@ -313,10 +519,8 @@ def refresh_and_build_exdiv_months(
                     if len(row) <= max(idx_date, idx_sid, idx_name):
                         continue
                     sid = str(row[idx_sid]).strip()
-                    if not is_stock_or_etf(sid):
-                        continue
                     ex_d = roc_to_ad_date(row[idx_date])
-                    if not ex_d:
+                    if not is_stock_or_etf(sid) or not ex_d:
                         continue
                     val = to_float(row[idx_val]) if len(row) > idx_val else 0.0
                     new_rows.append({
@@ -332,11 +536,11 @@ def refresh_and_build_exdiv_months(
         try:
             roc_start = f"{start_dt.year - 1911}/{start_dt.strftime('%m/%d')}"
             roc_end = f"{now_tw.year - 1911}/{now_tw.strftime('%m/%d')}"
-            tpex_hist_url = (
-                "https://www.tpex.org.tw/www/zh-tw/exRight/dailyQry"
-                f"?startDate={roc_start}&endDate={roc_end}&response=json"
+            r = requests.get(
+                f"https://www.tpex.org.tw/www/zh-tw/exRight/dailyQry?startDate={roc_start}&endDate={roc_end}&response=json",
+                headers=HEADERS,
+                timeout=25,
             )
-            r = requests.get(tpex_hist_url, headers=HEADERS, timeout=25)
             if r.ok:
                 j = r.json()
                 tables = j.get("tables", [])
@@ -350,10 +554,8 @@ def refresh_and_build_exdiv_months(
                     if len(row) <= max(idx_date, idx_sid, idx_name):
                         continue
                     sid = str(row[idx_sid]).strip()
-                    if not is_stock_or_etf(sid):
-                        continue
                     ex_d = roc_to_ad_date(row[idx_date])
-                    if not ex_d:
+                    if not is_stock_or_etf(sid) or not ex_d:
                         continue
                     val = to_float(row[idx_val]) if len(row) > idx_val else 0.0
                     new_rows.append({
@@ -366,7 +568,6 @@ def refresh_and_build_exdiv_months(
         except Exception as e:
             print(f"上櫃歷史除息略過：{e}", flush=True)
 
-    # 將最新公告累積進歷史快取
     for u in upcoming_exdiv:
         new_rows.append({
             "stock_id": u["stock_id"],
@@ -390,8 +591,7 @@ def refresh_and_build_exdiv_months(
     agg = {}
     if not hist_df.empty:
         for _, r in hist_df.iterrows():
-            sid = str(r["stock_id"]).strip()
-            ex_d = str(r["ex_date"])
+            sid, ex_d = str(r["stock_id"]).strip(), str(r["ex_date"])
             if len(ex_d) < 7:
                 continue
             m = int(ex_d[5:7])
@@ -429,9 +629,8 @@ def build_auto_dividend_meta(
     latest_map: dict,
     manual_div_df: pd.DataFrame,
 ) -> tuple[pd.DataFrame, dict]:
-    """自動加總過去 12 個月歷史除息金額推算年度股利（刪除 dividend_meta.csv 也能全自動算 ETF 殖利率）"""
-    div_map = {}
-    meta_rows = {}
+    """自動加總過去 12 個月歷史除息推算年度股利（刪除 dividend_meta.csv 也能運作）"""
+    div_map, meta_rows = {}, {}
 
     if exdiv_hist_df is not None and not exdiv_hist_df.empty:
         cutoff_1y = (now_tw - timedelta(days=365)).strftime("%Y-%m-%d")
@@ -484,8 +683,38 @@ def build_auto_dividend_meta(
     return merged_df, div_map
 
 
+def build_mini_charts(ind_df: pd.DataFrame, target_ids: set[str], days: int = 30) -> dict:
+    """
+    【新增】僅針對分頁 2 推薦選股池（雙軌／恩如／大俠／除息雷達）抽出近 30 個交易日收盤與月線點位，
+    讓手機網頁可以點開卡片原地看迷你走勢圖，同時保持 data.json 體積輕巧。
+    """
+    charts = {}
+    if ind_df is None or ind_df.empty or not target_ids:
+        return charts
+    sub = ind_df[ind_df["stock_id"].isin(target_ids)]
+    for sid, grp in sub.groupby("stock_id", sort=False):
+        tail = grp.sort_values("date").tail(days)
+        pts = []
+        for _, r in tail.iterrows():
+            c = r.get("close")
+            if pd.isna(c):
+                continue
+            m20 = r.get("ma20_d")
+            pts.append({
+                "d": str(r["date"])[5:],
+                "c": round(float(c), 2),
+                "m": round(float(m20), 2) if pd.notna(m20) else None,
+            })
+        if len(pts) >= 5:
+            charts[str(sid)] = pts
+    return charts
+
+
+# ==============================================================================
+# 四、私密試算表讀取與 LINE 推播
+# ==============================================================================
 def fetch_private_portfolio(sheet_url: str) -> pd.DataFrame:
-    """透過 Apps Script 暗號讀取 Google 試算表私人庫存（只用於 LINE 統計，不寫入公開網頁）"""
+    """透過 Apps Script 暗號讀取 Google 試算表私人庫存（僅用於 LINE 統計，不寫入公開網頁）"""
     if not sheet_url:
         return pd.DataFrame()
     try:
@@ -507,6 +736,7 @@ def send_line_message(text: str) -> None:
     token = os.environ.get("LINE_CHANNEL_ACCESS_TOKEN", "").strip()
     user_id = os.environ.get("LINE_USER_ID", "").strip()
     if not token or not user_id:
+        print("[LINE 略過] 尚未設定 LINE_CHANNEL_ACCESS_TOKEN 或 LINE_USER_ID。", flush=True)
         return
     resp = requests.post(
         "https://api.line.me/v2/bot/message/push",
@@ -517,6 +747,9 @@ def send_line_message(text: str) -> None:
     resp.raise_for_status()
 
 
+# ==============================================================================
+# 五、主程式流程
+# ==============================================================================
 def main():
     now_tw = datetime.now(TW_TZ)
     today_str = now_tw.strftime("%Y-%m-%d")
@@ -554,7 +787,7 @@ def main():
         all_df = all_df[all_df["date"] >= unique_dates[-240]].copy()
     all_df.to_parquet(DAILY_PARQUET, index=False)
 
-    # 3. 計算全市場均線與量能指標
+    # 3. 計算全市場 5 日線／20 日月線／20 週線／正乖離與均量指標
     ind_frames = []
     for sid, grp in all_df.groupby("stock_id", sort=False):
         res = compute_indicators(grp)
@@ -564,12 +797,14 @@ def main():
     latest_df = ind_df[ind_df["date"] == market_date].copy() if not ind_df.empty else pd.DataFrame()
     latest_map = latest_df.set_index("stock_id").to_dict(orient="index") if not latest_df.empty else {}
 
-    # 4. 抓美股、守財箴言、未來 60 天除息預告、官方殖利率表與全台股 1～12 月除息底圖
+    # 4. 抓盤前四風向（美股＋道瓊＋VIX、台指期夜盤）、三大法人、除息與官方殖利率
     us_markets = fetch_us_markets()
-    narrative = build_market_narrative(market_status, us_markets)
+    taifex_night = fetch_taifex_night(now_tw)
+    narrative = build_market_narrative(market_status, us_markets, taifex_night)
     daily_motto = fetch_daily_motto()
     upcoming_exdiv = fetch_upcoming_exdiv(now_tw)
     official_yield_map = fetch_official_yield_map()
+    insti_map = fetch_institutional_map(market_date)
 
     manual_div_df = pd.read_csv(DIVIDEND_CSV, dtype={"stock_id": str}) if os.path.exists(DIVIDEND_CSV) else pd.DataFrame()
     if not manual_div_df.empty:
@@ -577,14 +812,21 @@ def main():
 
     exdiv_all_months, exdiv_hist_df = refresh_and_build_exdiv_months(now_tw, upcoming_exdiv, manual_div_df)
     div_meta_df, div_map = build_auto_dividend_meta(exdiv_hist_df, now_tw, latest_map, manual_div_df)
-
     lessons = json.load(open(LESSONS_JSON, "r", encoding="utf-8")) if os.path.exists(LESSONS_JSON) else []
 
-    # 5. 執行三大選股引擎 ＋ 【本次新增】除息填息快打雷達
+    # 5. 執行選股引擎與除息雷達，並抽出推薦池近 30 日迷你走勢
     lin_df = scan_lin_enru_entry(latest_df)
     daxia_list = scan_daxia_all_tw(latest_map, official_yield_map, div_meta_df)
     dual_list = scan_dual_resonance(lin_df, daxia_list, latest_map)
     exdiv_radar = scan_exdiv_radar(upcoming_exdiv, latest_map, official_yield_map, div_map, market_status)
+
+    featured_ids = set()
+    for lst in (dual_list, daxia_list, exdiv_radar):
+        for item in lst:
+            featured_ids.add(str(item["stock_id"]))
+    if lin_df is not None and not lin_df.empty:
+        featured_ids.update(lin_df["stock_id"].astype(str).tolist())
+    mini_charts = build_mini_charts(ind_df, featured_ids, days=30)
 
     # 6. 產出公開莫蘭迪宣紙網站（不含個人持股與暗號）
     full_sheet_url = os.environ.get("PORTFOLIO_SHEET_URL", "").strip()
@@ -595,6 +837,7 @@ def main():
         market_date=market_date,
         market_status=market_status,
         us_markets=us_markets,
+        taifex_night=taifex_night,
         narrative=narrative,
         daily_motto=daily_motto,
         motto_pool=WEALTH_MOTTO_POOL,
@@ -603,30 +846,43 @@ def main():
         daxia_list=daxia_list,
         upcoming_exdiv=upcoming_exdiv,
         exdiv_all_months=exdiv_all_months,
-        exdiv_radar=exdiv_radar,          # 【本次新增】傳給公開網站
+        exdiv_radar=exdiv_radar,
         latest_map=latest_map,
         official_yield_map=official_yield_map,
+        insti_map=insti_map,
+        mini_charts=mini_charts,
         div_meta_df=div_meta_df,
         lessons=lessons,
         core_no_sell_ids=CORE_NO_SELL_IDS,
         apps_script_base_url=apps_script_base_url,
     )
 
-    # ==========================================================================
-    # 【本次微調】組裝確認版精簡 LINE 盤前戰情
-    # 格式：標題（拿掉收盤日行）→ 庫存買賣總數 → 除息將近條列 → 共鳴起漲條列 → 大盤／結論／箴言
-    # ==========================================================================
+    # 7. 組裝精簡版 LINE 盤前戰情（已納入 🔴 損比紅燈與 🔥 乖離過熱計數，並附 VIX／夜盤速覽）
     portfolio_df = fetch_private_portfolio(full_sheet_url)
     portfolio_alerts = evaluate_portfolio_for_line(portfolio_df, latest_map, div_map, official_yield_map)
 
     if portfolio_df.empty:
         hold_summary = "尚未讀到試算表庫存"
     else:
-        sell_cnt = sum(1 for x in portfolio_alerts if x.startswith(("🚨", "⚠️")))
+        red_cnt = sum(1 for x in portfolio_alerts if x.startswith("🔴"))
+        sell_cnt = sum(1 for x in portfolio_alerts if x.startswith(("🔴", "🚨", "⚠️", "🔥")))
         buy_cnt = sum(1 for x in portfolio_alerts if x.startswith("💎"))
-        hold_summary = f"可賣出共 {sell_cnt} 支股票，可買入共 {buy_cnt} 支股票"
+        red_note = f"（含 🔴 紅燈 {red_cnt} 支）" if red_cnt > 0 else ""
+        hold_summary = f"可賣出共 {sell_cnt} 支{red_note}，可買入共 {buy_cnt} 支"
 
-    # 準備「除息將近」條列（你的庫存未來 7 天內即將除息）
+    # 盤前風向單行速覽（VIX 恐慌指數 ＋ 台指期夜盤）
+    wind_parts = []
+    vix_item = next((m for m in us_markets if m.get("key") == "VIX" and m.get("ok")), None)
+    if vix_item:
+        v_val = float(vix_item["close"])
+        v_tag = "⚠️ 波動大" if v_val >= VIX_HIGH_THRESHOLD else "平穩"
+        wind_parts.append(f"VIX {v_val:.1f}（{v_tag}）")
+    if taifex_night.get("ok"):
+        n_chg = float(taifex_night["change"])
+        n_ico = "🔴" if n_chg > 0 else ("🟢" if n_chg < 0 else "⚪")
+        wind_parts.append(f"夜盤 {n_ico} {n_chg:+.0f} 點")
+
+    # 庫存未來 7 天即將除息提醒
     ex_lines = []
     if not portfolio_df.empty:
         my_ids = set(portfolio_df["stock_id"])
@@ -635,14 +891,15 @@ def main():
             div_str = f"配 {e['cash_div']:.2f} 元" if e["cash_div"] > 0 else "配息依投信／公司公告"
             ex_lines.append(f"- {e['stock_id']} {e['name']}｜除息日 {e['ex_date']}（{div_str}）")
 
-    # 準備「共鳴起漲」條列（保留收盤價與量比）
+    # 共鳴與波段起漲精選條列
     pick_lines = []
     if dual_list:
         for x in dual_list[:3]:
             pick_lines.append(f"- [共鳴] {x['stock_id']} {x['name']}｜收 {x['close']:.1f}｜殖利率 {x['est_yield_pct']:.2f}%")
-    if not lin_df.empty:
+    if lin_df is not None and not lin_df.empty:
         for _, r in lin_df.head(5).iterrows():
-            pick_lines.append(f"- [波段] {r['stock_id']} {r['name']}｜收 {r['close']:.1f}｜量比 {r['vol_ratio']:.1f}x")
+            hot_tag = " 🔥偏熱" if bool(r.get("is_overheated", False)) else ""
+            pick_lines.append(f"- [波段] {r['stock_id']} {r['name']}｜收 {r['close']:.1f}｜量比 {r['vol_ratio']:.1f}x{hot_tag}")
 
     lines = [
         f"🕯️ 【Nāsaṅsimo 盤前戰情 {today_str}】",
@@ -650,7 +907,6 @@ def main():
         f"庫存健檢：{hold_summary}",
         "",
     ]
-
     if ex_lines:
         lines.append("除息將近：")
         lines.extend(ex_lines)
@@ -658,7 +914,6 @@ def main():
         lines.append("除息將近：無")
 
     lines.append("")
-
     if pick_lines:
         header_pick = "共鳴起漲：（🟢 綠燈僅供觀察，暫停追買）" if market_status["light_code"] == "green" else "共鳴起漲："
         lines.append(header_pick)
@@ -666,15 +921,17 @@ def main():
     else:
         lines.append("共鳴起漲：無")
 
+    lines.append("")
+    if wind_parts:
+        lines.append("盤前風向：" + " ｜ ".join(wind_parts))
     lines.extend([
-        "",
         f"大盤燈號：{market_status['light_label']}",
         f"今日結論：{narrative['conclusion_title']}",
         f"守財箴言：{daily_motto['text']}",
     ])
 
     send_line_message("\n".join(lines))
-    print("精簡條列版 LINE 戰情推播與除息雷達產出完成！", flush=True)
+    print("盤前戰情推播與公開網站更新完成！", flush=True)
 
 
 if __name__ == "__main__":
