@@ -23,6 +23,7 @@ import os
 import random
 import re
 import sys
+import time
 from datetime import datetime, timezone, timedelta
 import pandas as pd
 import requests
@@ -116,6 +117,29 @@ def to_float(val) -> float:
         return float("nan")
 
 
+def get_json_with_retry(
+    url: str,
+    params: dict | None = None,
+    timeout: int = 30,
+    retries: int = 3,
+    delay: int = 3,
+):
+    """帶自動重試機制的 JSON 抓取工具（對抗台灣官方 API 偶發逾時或晚間維護）"""
+    last_err = None
+    for attempt in range(1, retries + 1):
+        try:
+            resp = requests.get(url, params=params, headers=HEADERS, timeout=timeout)
+            resp.raise_for_status()
+            return resp.json()
+        except Exception as e:
+            last_err = e
+            if attempt < retries:
+                wait_s = delay * attempt
+                print(f"[連線重試 {attempt}/{retries}] {url} 暫時逾時或異常（{e}），{wait_s} 秒後重試...", flush=True)
+                time.sleep(wait_s)
+    raise last_err
+
+
 # ==============================================================================
 # 三、外部資料抓取模組（台股收盤、美股＋VIX、台指期夜盤、三大法人、殖利率、除息）
 # ==============================================================================
@@ -138,24 +162,58 @@ def fetch_daily_motto() -> dict:
     return pick
 
 
-def fetch_today_tw_market() -> tuple[str, pd.DataFrame]:
-    """抓取證交所（上市）與櫃買中心（上櫃）最新交易日全市場收盤行情"""
-    tpex_raw = requests.get(
-        "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_daily_close_quotes",
-        headers=HEADERS,
-        timeout=30,
-    ).json()
-    market_date = roc_to_ad_date(tpex_raw[0].get("Date", ""))
+def fetch_today_tw_market(fallback_date: str = "") -> tuple[str, pd.DataFrame]:
+    """
+    抓取證交所（上市）與櫃買中心（上櫃）最新交易日全市場收盤行情。
+    【防呆升級】上市與上櫃各自獨立重試 3 次；任一邊主機維護逾時不會導致整份程式當機。
+    """
+    tpex_raw, twse_raw = [], []
+    tpex_date, twse_date = "", ""
+
+    # 1. 上市（證交所 OpenAPI）
+    try:
+        twse_raw = get_json_with_retry(
+            "https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL",
+            timeout=35,
+            retries=3,
+            delay=3,
+        )
+        if isinstance(twse_raw, list) and twse_raw:
+            twse_date = roc_to_ad_date(twse_raw[0].get("Date", ""))
+    except Exception as e:
+        print(f"⚠️ 上市收盤行情暫時連線失敗（略過本次上市更新）：{e}", flush=True)
+
+    # 2. 上櫃（櫃買中心 OpenAPI）
+    try:
+        tpex_raw = get_json_with_retry(
+            "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_daily_close_quotes",
+            timeout=35,
+            retries=3,
+            delay=3,
+        )
+        if isinstance(tpex_raw, list) and tpex_raw:
+            tpex_date = roc_to_ad_date(tpex_raw[0].get("Date", ""))
+    except Exception as e:
+        print(f"⚠️ 上櫃收盤行情暫時連線失敗（將沿用上櫃前一日歷史快取）：{e}", flush=True)
+
+    # 決定最新交易日（優先採用官方回傳日期；若 TWSE 無 Date 欄位則由大盤指數或備援日期補上）
+    market_date = max(d for d in (tpex_date, twse_date) if d) if (tpex_date or twse_date) else ""
+    if not market_date and twse_raw:
+        taiex_tmp = fetch_today_taiex()
+        if not taiex_tmp.empty:
+            market_date = str(taiex_tmp.iloc[-1]["date"])
+    if not market_date:
+        market_date = fallback_date
 
     rows = []
-    for item in tpex_raw:
+    for item in (tpex_raw or []):
         sid = str(item.get("SecuritiesCompanyCode", "")).strip()
         if not is_stock_or_etf(sid):
             continue
         rows.append({
             "stock_id": sid,
             "name": str(item.get("CompanyName", sid)).strip(),
-            "date": market_date,
+            "date": tpex_date or market_date,
             "open": to_float(item.get("Open")),
             "high": to_float(item.get("High")),
             "low": to_float(item.get("Low")),
@@ -163,19 +221,14 @@ def fetch_today_tw_market() -> tuple[str, pd.DataFrame]:
             "volume": to_float(item.get("TradingShares")),
         })
 
-    twse_raw = requests.get(
-        "https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL",
-        headers=HEADERS,
-        timeout=30,
-    ).json()
-    for item in twse_raw:
+    for item in (twse_raw or []):
         sid = str(item.get("Code", "")).strip()
         if not is_stock_or_etf(sid):
             continue
         rows.append({
             "stock_id": sid,
             "name": str(item.get("Name", sid)).strip(),
-            "date": market_date,
+            "date": twse_date or market_date,
             "open": to_float(item.get("OpeningPrice")),
             "high": to_float(item.get("HighestPrice")),
             "low": to_float(item.get("LowestPrice")),
@@ -183,6 +236,8 @@ def fetch_today_tw_market() -> tuple[str, pd.DataFrame]:
             "volume": to_float(item.get("TradeVolume")),
         })
 
+    if not rows:
+        return market_date, pd.DataFrame(columns=["stock_id", "name", "date", "open", "high", "low", "close", "volume"])
     return market_date, pd.DataFrame(rows).dropna(subset=["close", "volume"])
 
 
@@ -314,10 +369,21 @@ def fetch_official_yield_map() -> dict:
 
 
 def fetch_today_taiex() -> pd.DataFrame:
-    """抓取最新台股加權指數收盤"""
-    raw = requests.get("https://openapi.twse.com.tw/v1/indicesReport/MI_5MINS_HIST", headers=HEADERS, timeout=30).json()
-    latest = raw[-1]
-    return pd.DataFrame([{"date": roc_to_ad_date(latest.get("Date", "")), "close": to_float(latest.get("ClosingIndex"))}]).dropna()
+    """抓取最新台股加權指數收盤（含 3 次重試與異常防呆）"""
+    try:
+        raw = get_json_with_retry(
+            "https://openapi.twse.com.tw/v1/indicesReport/MI_5MINS_HIST",
+            timeout=30,
+            retries=3,
+            delay=3,
+        )
+        if not isinstance(raw, list) or not raw:
+            return pd.DataFrame(columns=["date", "close"])
+        latest = raw[-1]
+        return pd.DataFrame([{"date": roc_to_ad_date(latest.get("Date", "")), "close": to_float(latest.get("ClosingIndex"))}]).dropna()
+    except Exception as e:
+        print(f"⚠️ 加權指數即時抓取略過（沿用歷史紀錄）：{e}", flush=True)
+        return pd.DataFrame(columns=["date", "close"])
 
 
 def fetch_us_markets() -> list[dict]:
@@ -761,7 +827,14 @@ def main():
     hist_df["date"] = hist_df["date"].astype(str)
     last_saved_date = hist_df["date"].max() if not hist_df.empty else ""
 
-    market_date, today_df = fetch_today_tw_market()
+    market_date, today_df = fetch_today_tw_market(fallback_date=last_saved_date)
+    if today_df.empty:
+        if is_manual_run and last_saved_date:
+            print(f"⚠️ 上市櫃官方伺服器暫時維護中，手動測試模式將沿用最新歷史交易日（{last_saved_date}）同步新版網頁！", flush=True)
+            market_date = last_saved_date
+        else:
+            raise RuntimeError("上市與上櫃官方行情 API 皆暫時逾時無回應，待下次排程再試。")
+
     if market_date <= last_saved_date and not is_manual_run:
         print(f"最新交易日仍為 {market_date}，跳過排程。", flush=True)
         sys.exit(0)
@@ -769,8 +842,9 @@ def main():
     # 2. 更新大盤指數與全台股歷史日 K
     taiex_hist = pd.read_parquet(TAIEX_PARQUET)
     taiex_hist["date"] = taiex_hist["date"].astype(str)
+    taiex_today = fetch_today_taiex()
     taiex_all = (
-        pd.concat([taiex_hist, fetch_today_taiex()], ignore_index=True)
+        pd.concat([taiex_hist, taiex_today], ignore_index=True)
         .drop_duplicates(subset=["date"], keep="last")
         .sort_values("date")
     )
@@ -781,7 +855,7 @@ def main():
         pd.concat([hist_df, today_df], ignore_index=True)
         .drop_duplicates(subset=["stock_id", "date"], keep="last")
         .sort_values(["stock_id", "date"])
-    )
+    ) if not today_df.empty else hist_df.copy()
     unique_dates = sorted(all_df["date"].unique())
     if len(unique_dates) > 240:
         all_df = all_df[all_df["date"] >= unique_dates[-240]].copy()
@@ -794,8 +868,14 @@ def main():
         res["stock_id"] = sid
         ind_frames.append(res)
     ind_df = pd.concat(ind_frames, ignore_index=True) if ind_frames else pd.DataFrame()
+
+    # 波段起漲掃描僅看今日最新交易日；但全市場快照 latest_map 取每檔最新一筆，確保單邊逾時也不會漏掉上櫃持股（如 6865）
     latest_df = ind_df[ind_df["date"] == market_date].copy() if not ind_df.empty else pd.DataFrame()
-    latest_map = latest_df.set_index("stock_id").to_dict(orient="index") if not latest_df.empty else {}
+    latest_per_stock = (
+        ind_df.sort_values("date").groupby("stock_id", as_index=False).last()
+        if not ind_df.empty else pd.DataFrame()
+    )
+    latest_map = latest_per_stock.set_index("stock_id").to_dict(orient="index") if not latest_per_stock.empty else {}
 
     # 4. 抓盤前四風向（美股＋道瓊＋VIX、台指期夜盤）、三大法人、除息與官方殖利率
     us_markets = fetch_us_markets()
