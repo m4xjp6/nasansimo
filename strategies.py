@@ -592,16 +592,25 @@ def evaluate_portfolio_for_line(
     official_yield_map: dict,
 ) -> list[str]:
     """
-    依 5：3：2 三策略標籤評估試算表庫存並回傳排序後的警示文字（紅燈 → 賣訊 → 買訊 → 觀察）：
-      - 🔴 開頭：損比紅燈／破長期生命線（最急迫處理）
-      - 🚨 / 🔥 / ⚠️ 開頭：破月線減碼、高檔乖離警戒或兩派分歧
-      - 💎 開頭：便宜買進區或觀察清單到目標買價
-      - 🛡️ / 🔍 / 🎉 / 👀 開頭：安心續抱、-15% 體質重檢或一般觀察
+    依賣出 5 階優先順序評估試算表庫存並回傳排序後的警示文字（與網頁版 100% 同步）：
+      1. 🔥 第1順位：高檔過熱波段鎖利（正乖離 >= 20% 且獲利中，依乖離高到低）
+      2. 🔴 第2順位：虧損紅燈停損止血（達 -8%/-10% 或虧損中破線，依虧損由深到淺）
+      3. 🚨 第3順位：獲利中破線移動停利（帳面有賺但破 20 日／20 週線）
+      4. 🧹 第4順位：預計退場分批／殖利率偏貴精簡調節
+      5. 💎 便宜可買／觀察清單到價
+      6. 🛡️ / 🔍 / 🟡 / 🎉 / 👀 續抱與觀察
     """
     if portfolio_df is None or portfolio_df.empty:
         return []
 
-    buckets = {"red": [], "sell": [], "buy": [], "watch": []}
+    buckets = {
+        "p1_overheat": [],  # (sort_key, msg)
+        "p2_stop": [],      # (sort_key, msg)
+        "p3_profit": [],
+        "p4_trim": [],
+        "buy": [],
+        "watch": [],
+    }
 
     for _, row in portfolio_df.iterrows():
         sid = str(row.get("stock_id", "")).strip()
@@ -626,6 +635,7 @@ def evaluate_portfolio_for_line(
 
         cost_f = float(avg_cost) if (pd.notna(avg_cost) and float(avg_cost) > 0) else None
         pnl_val = ((close - cost_f) / cost_f) if cost_f else None
+        pnl_sort = pnl_val if pnl_val is not None else 0.0
         pnl_str = f"｜損益 {pnl_val:+.1%}" if pnl_val is not None else ""
 
         est_div = float(div_map.get(sid, 0) or 0)
@@ -639,7 +649,7 @@ def evaluate_portfolio_for_line(
         stop_lbl = f"{stop_limit * 100:.0f}%" if stop_limit is not None else ""
         hit_stop = pnl_val is not None and stop_limit is not None and pnl_val <= stop_limit
 
-        # --- 類型 1：👀 觀察追蹤（自選股：avg_cost 當作想買的目標價） ---
+        # --- 類型 1：👀 觀察追蹤 ---
         if strategy == "觀察追蹤":
             hit_target_price = cost_f is not None and close <= cost_f
             hit_cheap_yield = est_y >= buy_th
@@ -654,15 +664,15 @@ def evaluate_portfolio_for_line(
         # --- 類型 2：⏳ 預計退場 ---
         elif strategy == "預計退場":
             if hit_stop:
-                buckets["red"].append(f"🔴 [預計退場] {sid} {name}｜收 {close:.2f}{pnl_str}｜達 {stop_lbl} 紅燈，逢反彈優先出清")
+                buckets["p2_stop"].append((pnl_sort, f"🔴 [預計退場] {sid} {name}｜收 {close:.2f}{pnl_str}｜達 {stop_lbl} 紅燈，逢反彈優先出清"))
             elif close < ma20:
-                buckets["sell"].append(f"🚨 [預計退場] {sid} {name}｜收 {close:.2f}{pnl_str}｜破月線，建議分批賣 25~30%")
+                buckets["p4_trim"].append(f"🚨 [預計退場] {sid} {name}｜收 {close:.2f}{pnl_str}｜破月線，建議分批賣 25~30%")
             elif high20 > 0 and close >= high20 * 0.99:
-                buckets["sell"].append(f"🚨 [預計退場] {sid} {name}｜收 {close:.2f}{pnl_str}｜近波段高點，可逢高賣 25~30%")
+                buckets["p4_trim"].append(f"🚨 [預計退場] {sid} {name}｜收 {close:.2f}{pnl_str}｜近波段高點，可逢高賣 25~30%")
             else:
-                buckets["watch"].append(f"👀 [預計退場] {sid} {name}｜收 {close:.2f}{pnl_str}｜區間整理，續等分批賣點")
+                buckets["watch"].append(f"👀 [預計退場] {sid} {name}｜收 {close:.2f}{pnl_str}｜區間整理，找紅盤日分批退場")
 
-        # --- 類型 3：🛡️ 穩健領息（核心不賣｜不設機械停損｜達 -15% 重檢體質） ---
+        # --- 類型 3：🛡️ 穩健領息 ---
         elif strategy == "穩健領息":
             is_cheap = (sid == "0050" and close < ma20) or (sid != "0050" and est_y >= buy_th)
             need_checkup = pnl_val is not None and pnl_val <= rule["review_loss"]
@@ -676,26 +686,28 @@ def evaluate_portfolio_for_line(
             else:
                 buckets["watch"].append(f"🛡️ [穩健領息] {sid} {name}｜收 {close:.2f}{pnl_str}｜安心續抱領息")
 
-        # --- 類型 4：💎 價值拉回（預設 -10% 紅燈｜破月線緩衝觀察｜破 20 週線出場） ---
+        # --- 類型 4：💎 價值拉回 ---
         elif strategy == "價值拉回":
             daxia_buy = est_y >= buy_th
             daxia_sell = 0 < est_y <= sell_th
 
             if hit_stop:
                 msg = f"達 {stop_lbl} 紅燈（息收便宜仍建議減 50~100%）" if daxia_buy else f"觸及 {stop_lbl} 停損紅燈，建議撤退"
-                buckets["red"].append(f"🔴 [價值拉回] {sid} {name}｜收 {close:.2f}{pnl_str}｜{msg}")
+                buckets["p2_stop"].append((pnl_sort, f"🔴 [價值拉回] {sid} {name}｜收 {close:.2f}{pnl_str}｜{msg}"))
             elif wma20 > 0 and close < wma20:
-                if daxia_buy:
-                    buckets["red"].append(f"⚠️ [價值拉回] {sid} {name}｜收 {close:.2f}{pnl_str}｜破 20 週線但殖利率 {est_y:.1%} 便宜（建議減 50%）")
+                if pnl_val is not None and pnl_val > 0:
+                    buckets["p3_profit"].append(f"🚨 [價值拉回] {sid} {name}｜收 {close:.2f}{pnl_str}｜獲利中破 20 週線，建議移動停利 50~100%")
+                elif daxia_buy:
+                    buckets["p2_stop"].append((pnl_sort, f"⚠️ [價值拉回] {sid} {name}｜收 {close:.2f}{pnl_str}｜破 20 週線但殖利率 {est_y:.1%} 便宜（建議減 50%）"))
                 else:
-                    buckets["red"].append(f"🔴 [價值拉回] {sid} {name}｜收 {close:.2f}{pnl_str}｜破 20 週生命線，建議賣出 100%")
+                    buckets["p2_stop"].append((pnl_sort, f"🔴 [價值拉回] {sid} {name}｜收 {close:.2f}{pnl_str}｜破 20 週生命線，建議賣出 100%"))
             elif ma20 > 0 and close < ma20:
                 if pnl_val is not None and pnl_val >= PROFIT_TRAIL_PCT:
-                    buckets["sell"].append(f"🚨 [價值拉回] {sid} {name}｜收 {close:.2f}{pnl_str}｜獲利中破月線，建議先移動停利 50%")
+                    buckets["p3_profit"].append(f"🚨 [價值拉回] {sid} {name}｜收 {close:.2f}{pnl_str}｜獲利中破月線，建議先移動停利 50%")
                 else:
                     buckets["watch"].append(f"🟡 [價值拉回] {sid} {name}｜收 {close:.2f}{pnl_str}｜破月線緩衝觀察（破週線或達 {stop_lbl} 即撤）")
             elif daxia_sell:
-                buckets["sell"].append(f"🚨 [價值拉回] {sid} {name}｜收 {close:.2f}{pnl_str}｜殖利率僅 {est_y:.1%} 偏貴，可調節 30%")
+                buckets["p4_trim"].append(f"🚨 [價值拉回] {sid} {name}｜收 {close:.2f}{pnl_str}｜殖利率僅 {est_y:.1%} 偏貴，可調節 30%")
             elif pnl_val is not None and pnl_val >= PROFIT_TRAIL_PCT:
                 buckets["watch"].append(f"🎉 [價值拉回] {sid} {name}｜收 {close:.2f}{pnl_str}｜獲利達標，沿月線 {ma20:.2f} 移動停利")
             elif daxia_buy:
@@ -703,22 +715,27 @@ def evaluate_portfolio_for_line(
             else:
                 buckets["watch"].append(f"👀 [價值拉回] {sid} {name}｜收 {close:.2f}{pnl_str}｜守穩均線，續抱觀察")
 
-        # --- 類型 5：🚀 強勢波段（預設 -8% 紅燈｜破月線先到先執行｜正乖離 >= 20% 盯 5 日線） ---
+        # --- 類型 5：🚀 強勢波段 ---
         else:
             if hit_stop:
-                buckets["red"].append(f"🔴 [強勢波段] {sid} {name}｜收 {close:.2f}{pnl_str}｜觸及 {stop_lbl} 停損紅燈，建議全出絕不凹單")
+                buckets["p2_stop"].append((pnl_sort, f"🔴 [強勢波段] {sid} {name}｜收 {close:.2f}{pnl_str}｜觸及 {stop_lbl} 停損紅燈，建議全出絕不凹單"))
             elif wma20 > 0 and close < wma20:
-                buckets["red"].append(f"🔴 [強勢波段] {sid} {name}｜收 {close:.2f}{pnl_str}｜破 20 週生命線，波段轉空建議全出")
+                if pnl_val is not None and pnl_val > 0:
+                    buckets["p3_profit"].append(f"🚨 [強勢波段] {sid} {name}｜收 {close:.2f}{pnl_str}｜獲利中破 20 週線，建議移動停利")
+                else:
+                    buckets["p2_stop"].append((pnl_sort, f"🔴 [強勢波段] {sid} {name}｜收 {close:.2f}{pnl_str}｜破 20 週生命線，波段轉空建議全出"))
             elif ma20 > 0 and close < ma20:
                 if pnl_val is not None and pnl_val > 0:
-                    buckets["sell"].append(f"🚨 [強勢波段] {sid} {name}｜收 {close:.2f}{pnl_str}｜破月線，建議移動停利先出 50%")
+                    buckets["p3_profit"].append(f"🚨 [強勢波段] {sid} {name}｜收 {close:.2f}{pnl_str}｜破月線，建議移動停利先出 50%")
                 else:
-                    buckets["red"].append(f"🔴 [強勢波段] {sid} {name}｜收 {close:.2f}{pnl_str}｜破月線轉弱，先減碼 50%（達 {stop_lbl} 全出）")
+                    buckets["p2_stop"].append((pnl_sort, f"🔴 [強勢波段] {sid} {name}｜收 {close:.2f}{pnl_str}｜破月線轉弱，先減碼 50%（達 {stop_lbl} 全出）"))
             elif bias20_pct >= SWING_OVERHEAT_BIAS20 and (pnl_val is not None and pnl_val >= 0.10):
-                buckets["sell"].append(f"🔥 [強勢波段] {sid} {name}｜收 {close:.2f}{pnl_str}｜正乖離 +{bias20_pct:.1f}% 過熱，改盯 5 日線（{ma5:.2f}）分批停利")
+                buckets["p1_overheat"].append((-bias20_pct, f"🔥 [強勢波段] {sid} {name}｜收 {close:.2f}{pnl_str}｜正乖離 +{bias20_pct:.1f}% 過熱，改盯 5 日線（{ma5:.2f}）優先鎖利"))
             elif pnl_val is not None and pnl_val >= PROFIT_TRAIL_PCT:
                 buckets["watch"].append(f"🎉 [強勢波段] {sid} {name}｜收 {close:.2f}{pnl_str}｜獲利達標，守月線 {ma20:.2f} 移動停利")
             else:
                 buckets["watch"].append(f"👀 [強勢波段] {sid} {name}｜收 {close:.2f}{pnl_str}｜守月線 {ma20:.2f} 與 {stop_lbl} 防線，續抱")
 
-    return buckets["red"] + buckets["sell"] + buckets["buy"] + buckets["watch"]
+    p1 = [m for _, m in sorted(buckets["p1_overheat"], key=lambda t: t[0])]
+    p2 = [m for _, m in sorted(buckets["p2_stop"], key=lambda t: t[0])]
+    return p1 + p2 + buckets["p3_profit"] + buckets["p4_trim"] + buckets["buy"] + buckets["watch"]
