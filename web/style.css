@@ -678,3 +678,95 @@ nav.bottom-nav {
   font-weight: 700;
   background: rgba(77, 115, 103, 0.09);
 }
+
+
+/* ==============================================================================
+   可收合卡片（預設全部收合，點擊標題列展開完整診斷）與一鍵展開／收合工具列
+   ============================================================================== */
+.hold-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.hold-toolbar .filter-pills {
+  margin-bottom: 0;
+}
+.toggle-all-btn {
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--card);
+  color: var(--gold);
+  font-size: 0.78rem;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  font-family: inherit;
+}
+.toggle-all-btn:active {
+  background: var(--bg-soft);
+}
+
+/* 可收合庫存／賣股卡片本體（收合時緊湊省空間，展開後平滑顯示明細） */
+.stock-card.collapsible {
+  padding: 0;
+  overflow: hidden;
+  transition: border-color 0.18s ease, box-shadow 0.18s ease;
+}
+.card-summary {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px;
+  cursor: pointer;
+  user-select: none;
+  list-style: none;
+}
+.card-summary:hover {
+  background: rgba(156, 123, 66, 0.05);
+}
+.summary-left {
+  min-width: 0;
+  flex: 1;
+}
+.summary-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+.chevron-ico {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: rgba(156, 123, 66, 0.12); /* 淡暖金圓底 */
+  color: var(--gold);
+  font-size: 0.75rem;
+  transition: transform 0.2s ease, background-color 0.2s ease;
+}
+.stock-card.is-open .chevron-ico {
+  transform: rotate(180deg);
+  background: var(--jade); /* 展開時改莫蘭迪青瓷綠 */
+  color: #fcfaf5;
+}
+.card-details {
+  display: none;
+  padding: 0 14px 13px;
+  border-top: 1px dashed rgba(156, 123, 66, 0.24);
+  animation: fadeIn 0.18s ease;
+}
+.stock-card.is-open .card-details {
+  display: block;
+}
+/* 賣出優先順序小標籤（1~4 順位清晰標示） */
+.b-prio-1 { background: rgba(196, 142, 54, 0.22); border-color: #c48e36; color: #7d4e08; } /* 琥珀金：第1順位過熱鎖利 */
+.b-prio-2 { background: rgba(184, 74, 66, 0.18); border-color: #b84a42; color: #8c231c; }  /* 朱紅：第2順位紅燈止血 */
+.b-prio-3 { background: rgba(178, 88, 76, 0.13); border-color: #c26d61; color: #9c3f34; }  /* 陶土紅：第3順位移動停利 */
+.b-prio-4 { background: rgba(100, 123, 140, 0.15); border-color: #8097a8; color: #3d5669; }/* 霧藍：第4順位退場精簡 */
