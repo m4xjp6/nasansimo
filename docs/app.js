@@ -69,6 +69,9 @@ const vaultState = {
 
 let activeLessonCat = "全部";
 let activeHoldFilter = "全部";
+// 預設全部收合：記錄使用者點開的股票代號（庫存總覽與賣股計畫分開記憶）
+const expandedHoldIds = new Set();
+const expandedSellIds = new Set();
 let activeCalTab = "upcoming60"; // "upcoming60" | "radar" | "1"~"12"
 let calSearchKw = "";
 let calOnlyOwned = false;
@@ -672,6 +675,8 @@ async function unlockVaultDirect(key, saveToLocal) {
     vaultState.loading = false;
     vaultState.updatedAt = new Date().toLocaleTimeString("zh-TW", { hour12: false });
     vaultState.rows = (json.rows || []).map(normalizeRow).filter((r) => r.stock_id);
+    expandedHoldIds.clear();
+    expandedSellIds.clear();
     vaultState.evaluated = evaluatePortfolioJS(vaultState.rows);
 
     renderExDiv14d();
@@ -693,6 +698,8 @@ function lockVault() {
   vaultState.evaluated = [];
   vaultState.error = "";
   activeHoldFilter = "全部";
+  expandedHoldIds.clear();
+  expandedSellIds.clear();
   renderExDiv14d();
   renderTab2Public();
   renderPrivateViews();
@@ -779,6 +786,17 @@ function evaluatePortfolioJS(rows) {
     const buyTh = r.target_yield_buy && r.target_yield_buy > 0 ? r.target_yield_buy : 0.055;
     const sellTh = r.target_yield_sell && r.target_yield_sell > 0 ? r.target_yield_sell : 0.035;
 
+    // 行動優先順序（嚴格對應「賣出 5 階優先順序」）：
+    //   1 = 🔥 第1順位：高檔過熱波段鎖利（反轉最快，優先落袋）
+    //   2 = 🔴 第2順位：虧損紅燈停損止血（達 -8%/-10% 或虧損中破線；虧越深越靠前）
+    //   3 = 🚨 第3順位：獲利中破線移動停利（帳面有賺但破月線／週線）
+    //   4 = 🧹 第4順位：預計退場分批／殖利率偏貴精簡調節
+    //   5 = 💎 便宜區可買進／觀察清單到價
+    //   6 = 🟡 緩衝觀察／🔍 -15% 重檢體質／🎉 獲利達標續抱／⏳ 預計退場等賣點
+    //   7 = 🛡️ 穩健領息安心續抱／👀 觀察追蹤續等
+    let actionPriority = 7;
+    let prioTag = "";
+    let prioCls = "";
     let groupRank = 3; // 1: 賣出/紅燈, 2: 可買/到價, 3: 續抱/觀察
     let groupLabel = "👀 需觀察";
     let badgeCls = "b-watch";
@@ -806,24 +824,21 @@ function evaluatePortfolioJS(rows) {
         : "暫無官方殖利率資料，以目標價與均線位置判斷進場。";
 
       if (hitPrice) {
-        groupRank = 2;
+        groupRank = 2; actionPriority = 5;
         groupLabel = "💎 觀察到價（可評估切入）";
-        badgeCls = "b-buy";
-        guardCls = "guard-safe";
+        badgeCls = "b-buy"; guardCls = "guard-safe";
         guardText = `🎯 現價 ${fmtNum(close, 2)} 已達目標買價 ${fmtNum(targetP, 2)}！`;
         actionReason = "已落入你設定的目標買價，確認大盤燈號與 5：3：2 預算後，可規劃零股分批切入。";
       } else if (hitYield) {
-        groupRank = 2;
+        groupRank = 2; actionPriority = 5;
         groupLabel = "💎 觀察便宜區（高息達標）";
-        badgeCls = "b-buy";
-        guardCls = "guard-safe";
+        badgeCls = "b-buy"; guardCls = "guard-safe";
         guardText = `💎 殖利率 ${(estYield * 100).toFixed(2)}% 落入便宜區`;
         actionReason = "殖利率已達便宜門檻，可評估以穩健領息或價值拉回策略分批佈局。";
       } else {
-        groupRank = 3;
+        groupRank = 3; actionPriority = 7;
         groupLabel = "👀 觀察追蹤（續等好價）";
-        badgeCls = "b-watch";
-        guardCls = "guard-safe";
+        badgeCls = "b-watch"; guardCls = "guard-safe";
         guardText = targetP
           ? `⏳ 距離目標買價 ${fmtNum(targetP, 2)} 還有 ${(((close - targetP) / targetP) * 100).toFixed(1)}%`
           : "👀 持續追蹤均線與籌碼變化";
@@ -834,7 +849,7 @@ function evaluatePortfolioJS(rows) {
     // --- 類型 2：⏳ 預計退場 ---
     else if (r.strategy === "預計退場") {
       enruNote = hitLossStop
-        ? `帳面 ${fmtSign(pnlPct * 100, 1, "%")} 已達停損線（${stopLimitLabel}），建議加速出清。`
+        ? `帳面 ${fmtSign(pnlPct * 100, 1, "%")} 已達停損線（${stopLimitLabel}），建議逢反彈優先出清。`
         : close < ma20
           ? `跌破 20 日月線（${fmtNum(ma20, 2)}），轉弱可分批出。`
           : high20 > 0 && close >= high20 * 0.99
@@ -843,21 +858,24 @@ function evaluatePortfolioJS(rows) {
       daxiaNote = "已標記為預計退場，不再加碼買進。";
 
       if (hitLossStop) {
-        groupRank = 1; isRedAlert = true; sellPct = 50;
+        groupRank = 1; actionPriority = 2; isRedAlert = true; sellPct = 100;
+        prioTag = "第2順位・止血"; prioCls = "b-prio-2";
         groupLabel = `🔴 預計退場（達 ${stopLimitLabel} 紅燈）`;
         badgeCls = "b-sell"; guardCls = "guard-red";
         guardText = `🔴 虧損 ${fmtSign(pnlPct * 100, 1, "%")} 超過 ${stopLimitLabel} 防線，逢反彈優先出清`;
-        actionReason = "虧損已超過設定防線，切忌攤平，建議逢反彈分批或一次出清收回資金。";
+        actionReason = "虧損已超過設定防線，切忌攤平，建議趁反彈收紅日一次出清收回資金。";
       } else if (close < ma20 || (high20 > 0 && close >= high20 * 0.99)) {
-        groupRank = 1; sellPct = 30;
-        groupLabel = close < ma20 ? "🚨 預計退場（破月線減碼）" : "🚨 預計退場（逢高分批）";
+        groupRank = 1; actionPriority = 4; sellPct = 30;
+        prioTag = "第4順位・退場"; prioCls = "b-prio-4";
+        groupLabel = close < ma20 ? "🧹 預計退場（破月線減碼）" : "🧹 預計退場（逢高分批）";
         badgeCls = "b-sell"; guardCls = "guard-amber";
         guardText = close < ma20 ? "🟡 跌破 20 日線，啟動分批退場" : "🟡 觸及近 20 日高點，逢高分批落袋";
-        actionReason = "建議趁機分批賣出 25%～30%，配合節奏優雅退場。";
+        actionReason = "建議挑紅盤日分批或一次賣出，把資金收回併入主力核心。";
       } else {
-        groupLabel = "👀 預計退場（續等賣點）";
-        guardText = "⏳ 尚未觸發破線或高點，續等分批賣點";
-        actionReason = "尚未碰到高點或破月線，先抱著等更好的分批賣點。";
+        groupRank = 3; actionPriority = 6;
+        groupLabel = "⏳ 預計退場（續等賣點）";
+        guardText = "⏳ 尚未觸發破線或高點，找紅盤日順手出清";
+        actionReason = "尚未碰到高點或破月線，可趁大盤收紅日分批獲利或減碼退場。";
       }
     }
 
@@ -878,19 +896,21 @@ function evaluatePortfolioJS(rows) {
 
       if (needCheckup) {
         groupRank = (hit0050 || hitYield) ? 2 : 3;
+        actionPriority = (hit0050 || hitYield) ? 5 : 6;
         groupLabel = (hit0050 || hitYield) ? "💎 穩健領息（便宜｜-15% 重檢）" : "🔍 穩健領息（-15% 體質重檢）";
         badgeCls = (hit0050 || hitYield) ? "b-buy" : "b-amber";
         guardCls = "guard-amber";
         guardText = `🔍 帳面 ${fmtSign(pnlPct * 100, 1, "%")} 達 -15%｜請確認體質無虞，不機械停損`;
         actionReason = "穩健領息標的不用個股 -8% 砍低點；確認配息體質無虞後可放著領息或低檔分批累積。";
       } else if (hit0050 || hitYield) {
-        groupRank = 2; badgeCls = "b-buy";
+        groupRank = 2; actionPriority = 5; badgeCls = "b-buy";
         groupLabel = "💎 穩健領息（便宜可買）";
         guardText = hit0050 ? "💎 回測月線下方，進入分批承接區" : `💎 殖利率 ${(estYield * 100).toFixed(2)}% 落入便宜區`;
         actionReason = hit0050
           ? "0050 回測 20 日均線下方，適合依閒錢預算分批買進。"
           : `殖利率達 ${(estYield * 100).toFixed(2)}% 落入便宜區` + (isBlackK ? "且昨日收黑 K，適合逢低分批加碼。" : "，可列為今日分批買進候選。");
       } else {
+        groupRank = 3; actionPriority = 7;
         groupLabel = "🛡️ 穩健領息（安心續抱）";
         badgeCls = "b-core";
         guardCls = pnlPct >= 0.15 ? "guard-profit" : "guard-safe";
@@ -915,7 +935,8 @@ function evaluatePortfolioJS(rows) {
             : `殖利率 ${(estYield * 100).toFixed(2)}% 屬合理區，續抱觀察即可。`;
 
       if (hitLossStop) {
-        groupRank = 1; isRedAlert = true; badgeCls = "b-sell"; guardCls = "guard-red";
+        groupRank = 1; actionPriority = 2; isRedAlert = true; badgeCls = "b-sell"; guardCls = "guard-red";
+        prioTag = "第2順位・止血"; prioCls = "b-prio-2";
         sellPct = daxiaBuy ? 50 : 100;
         groupLabel = daxiaBuy ? `🔴 損比紅燈（達 ${stopLimitLabel}｜息收便宜）` : `🔴 紅燈停損（達 ${stopLimitLabel} 防線）`;
         enruNote = `帳面 ${fmtSign(pnlPct * 100, 1, "%")} 觸及價值拉回 ${stopLimitLabel} 硬停損紅燈！`;
@@ -924,54 +945,71 @@ function evaluatePortfolioJS(rows) {
           ? `已觸及 ${stopLimitLabel} 紅燈，切忌越跌越攤平；雖具高息保護，仍建議減碼 50%～100%。`
           : `價值拉回標的已達 ${stopLimitLabel} 虧損上限，代表原低接假設失效，建議紀律停損收回資金。`;
       } else if (wma20 > 0 && close < wma20) {
-        groupRank = 1; isRedAlert = true; badgeCls = "b-sell"; guardCls = "guard-red";
-        sellPct = daxiaBuy ? 50 : 100;
-        groupLabel = daxiaBuy ? "⚠️ 兩派分歧（破週線／息收便宜）" : "🔴 可賣出（破 20 週生命線）";
-        enruNote = `跌破 20 週長期生命線（${fmtNum(wma20, 2)}），中期趨勢翻空。`;
-        guardText = `🔴 跌破 20 週生命線（${fmtNum(wma20, 2)}），建議紀律出場`;
-        actionReason = daxiaBuy
-          ? "跌破長期生命線但殖利率偏高：建議至少減碼 50% 控管風險，勿繼續攤平。"
-          : "跌破長期 20 週線且無高息保護，建議賣出 100% 撤退。";
+        groupRank = 1;
+        if (pnlPct > 0) {
+          // 帳面仍有獲利但破 20 週線 → 歸入「第3順位・移動停利」（不與深套止血搶第2順位）
+          actionPriority = 3; isRedAlert = false; badgeCls = "b-sell"; guardCls = "guard-amber";
+          prioTag = "第3順位・停利"; prioCls = "b-prio-3";
+          sellPct = daxiaBuy ? 50 : 50;
+          groupLabel = "🚨 移動停利（獲利中破 20 週線）";
+          enruNote = `帳面仍賺 ${fmtSign(pnlPct * 100, 1, "%")}，但收盤跌破 20 週生命線（${fmtNum(wma20, 2)}），建議先落袋 50%～100%。`;
+          guardText = `🟡 獲利 ${fmtSign(pnlPct * 100, 1, "%")} 但破 20 週線（${fmtNum(wma20, 2)}），啟動移動停利`;
+          actionReason = "帳面仍處獲利狀態但長期均線轉弱，建議分批停利 50%～100% 鎖住戰果，避免獲利回吐。";
+        } else {
+          // 帳面虧損中破 20 週線 → 歸入「第2順位・止血」
+          actionPriority = 2; isRedAlert = true; badgeCls = "b-sell"; guardCls = "guard-red";
+          prioTag = "第2順位・止血"; prioCls = "b-prio-2";
+          sellPct = daxiaBuy ? 50 : 100;
+          groupLabel = daxiaBuy ? "⚠️ 兩派分歧（破週線／息收便宜）" : "🔴 可賣出（破 20 週生命線）";
+          enruNote = `跌破 20 週長期生命線（${fmtNum(wma20, 2)}），中期趨勢翻空。`;
+          guardText = `🔴 跌破 20 週生命線（${fmtNum(wma20, 2)}），建議紀律出場`;
+          actionReason = daxiaBuy
+            ? "跌破長期生命線但殖利率偏高：建議至少減碼 50% 控管風險，勿繼續攤平。"
+            : "跌破長期 20 週線且無高息保護，建議賣出 100% 撤退。";
+        }
       } else if (ma20 > 0 && close < ma20) {
         if (pnlPct >= 0.15) {
-          groupRank = 1; sellPct = 50; badgeCls = "b-sell"; guardCls = "guard-amber";
+          groupRank = 1; actionPriority = 3; sellPct = 50; badgeCls = "b-sell"; guardCls = "guard-amber";
+          prioTag = "第3順位・停利"; prioCls = "b-prio-3";
           groupLabel = "🚨 移動停利（獲利中破月線）";
           enruNote = `帳面仍賺 ${fmtSign(pnlPct * 100, 1, "%")}，但收盤跌破 20 日月線（${fmtNum(ma20, 2)}），建議先落袋 50%。`;
           guardText = `🟡 獲利 ${fmtSign(pnlPct * 100, 1, "%")} 但破月線，先停利一半`;
           actionReason = "戰果豐厚但短線破月線，建議先分批停利 50% 鎖住利潤，剩餘守 20 週線。";
         } else {
-          badgeCls = "b-amber"; guardCls = "guard-amber";
+          groupRank = 3; actionPriority = 6; badgeCls = "b-amber"; guardCls = "guard-amber";
           groupLabel = "🟡 拉回緩衝觀察（破月線守週線）";
           enruNote = `跌破 20 日線（${fmtNum(ma20, 2)}），但仍守 20 週線（${fmtNum(wma20, 2)}）且未達 ${stopLimitLabel}。`;
           guardText = `🟡 破月線緩衝觀察（破週線或達 ${stopLimitLabel} 即撤）`;
           actionReason = `價值拉回給予緩衝空間：暫不攤平，若後續破 20 週線或達 ${stopLimitLabel} 立刻執行停損。`;
         }
       } else if (daxiaSell) {
-        groupRank = 1; sellPct = 30; badgeCls = "b-sell"; guardCls = "guard-profit";
-        groupLabel = "🚨 獲利調節（殖利率偏貴）";
+        groupRank = 1; actionPriority = 4; sellPct = 30; badgeCls = "b-sell"; guardCls = "guard-profit";
+        prioTag = "第4順位・調節"; prioCls = "b-prio-4";
+        groupLabel = "🧹 獲利調節（殖利率偏貴）";
         enruNote = `站穩 20 日線（${fmtNum(ma20, 2)}）與 20 週線（${fmtNum(wma20, 2)}），趨勢仍強。`;
         guardText = `🎉 殖利率偏低（${(estYield * 100).toFixed(2)}%），可調節 30%`;
         actionReason = "股價漲高導致殖利率偏低，有價差可分批調節 30%，其餘續沿月線移動停利。";
       } else if (pnlPct >= 0.15) {
-        badgeCls = "b-core"; guardCls = "guard-profit";
+        groupRank = 3; actionPriority = 6; badgeCls = "b-core"; guardCls = "guard-profit";
         groupLabel = "🎉 獲利達標（沿月線移動停利）";
         enruNote = `站穩 20 日線（${fmtNum(ma20, 2)}）與 20 週線（${fmtNum(wma20, 2)}），維持移動停利追蹤。`;
         guardText = `🎉 獲利 ${fmtSign(pnlPct * 100, 1, "%")}｜守 20 日線（${fmtNum(ma20, 2)}）移動停利`;
         actionReason = "趨勢健康且已賺超過 +15%，不用急著賣光，收盤沒跌破 20 日線就讓獲利續跑！";
       } else if (daxiaBuy) {
-        groupRank = 2; badgeCls = "b-buy";
+        groupRank = 2; actionPriority = 5; badgeCls = "b-buy";
         groupLabel = "💎 可買進（趨勢穩＋息收便宜）";
         enruNote = `站穩 20 日線（${fmtNum(ma20, 2)}）與 20 週線（${fmtNum(wma20, 2)}），結構穩健。`;
         guardText = `💎 趨勢穩＋殖利率 ${(estYield * 100).toFixed(2)}% 便宜區`;
         actionReason = "均線未破且殖利率落入便宜區，大盤非綠燈時可考慮分批承接。";
       } else {
+        groupRank = 3; actionPriority = 7;
         enruNote = `站穩 20 日線（${fmtNum(ma20, 2)}）與 20 週線（${fmtNum(wma20, 2)}），趨勢續抱。`;
         guardText = `🟢 守穩雙均線，距 ${stopLimitLabel} 防線安全`;
         actionReason = "目前趨勢與損益皆在安全區間，安心續抱觀察即可。";
       }
     }
 
-    // --- 類型 5：🚀 強勢波段（預設 -8% 紅燈｜破月線與達 -8% 先到先執行｜過熱改盯 5 日線） ---
+    // --- 類型 5：🚀 強勢波段（預設 -8% 紅燈｜過熱鎖利第1順位｜破月線與達 -8% 先到先執行） ---
     else {
       guardRule = `停損 ${stopLimitLabel} / 月線 ${fmtNum(ma20, 2)} / 5 日線 ${fmtNum(ma5, 2)}`;
       daxiaNote = estYield <= 0
@@ -979,41 +1017,63 @@ function evaluatePortfolioJS(rows) {
         : `參考殖利率 ${(estYield * 100).toFixed(2)}%（本檔歸類強勢波段，仍須嚴守停損紀律）。`;
 
       if (hitLossStop) {
-        groupRank = 1; isRedAlert = true; sellPct = 100; badgeCls = "b-sell"; guardCls = "guard-red";
+        groupRank = 1; actionPriority = 2; isRedAlert = true; sellPct = 100; badgeCls = "b-sell"; guardCls = "guard-red";
+        prioTag = "第2順位・止血"; prioCls = "b-prio-2";
         groupLabel = `🔴 波段紅燈停損（達 ${stopLimitLabel}）`;
         enruNote = `帳面 ${fmtSign(pnlPct * 100, 1, "%")} 觸及波段 ${stopLimitLabel} 硬停損紅燈，立即執行撤退！`;
         guardText = `🔴 損比紅燈！帳面 ${fmtSign(pnlPct * 100, 1, "%")} 達 ${stopLimitLabel} 上限，建議全出`;
         actionReason = `強勢波段嚴禁凹成存股！虧損已達 ${stopLimitLabel} 紅燈防線，建議紀律賣出 100% 守住本金。`;
       } else if (wma20 > 0 && close < wma20) {
-        groupRank = 1; isRedAlert = true; sellPct = 100; badgeCls = "b-sell"; guardCls = "guard-red";
-        groupLabel = "🔴 波段出場（破 20 週生命線）";
-        enruNote = `跌破 20 週生命線（${fmtNum(wma20, 2)}），波段趨勢已破，建議出清 100%。`;
-        guardText = `🔴 跌破 20 週生命線（${fmtNum(wma20, 2)}），波段轉空全出`;
-        actionReason = "波段股跌破長期生命線即代表多頭結構結束，建議果斷賣出 100% 把資金收回。";
+        groupRank = 1; sellPct = 100; badgeCls = "b-sell";
+        if (pnlPct > 0) {
+          actionPriority = 3; isRedAlert = false; guardCls = "guard-amber";
+          prioTag = "第3順位・停利"; prioCls = "b-prio-3";
+          groupLabel = "🚨 波段破週線（移動停利）";
+          enruNote = `帳面仍賺 ${fmtSign(pnlPct * 100, 1, "%")}，但跌破 20 週線（${fmtNum(wma20, 2)}），建議停利落袋。`;
+          guardText = `🟡 獲利 ${fmtSign(pnlPct * 100, 1, "%")} 破 20 週線，移動停利出場`;
+          actionReason = "波段股跌破長期生命線即代表多頭結構結束，趁仍有獲利果斷停利出場。";
+        } else {
+          actionPriority = 2; isRedAlert = true; guardCls = "guard-red";
+          prioTag = "第2順位・止血"; prioCls = "b-prio-2";
+          groupLabel = "🔴 波段出場（破 20 週生命線）";
+          enruNote = `跌破 20 週生命線（${fmtNum(wma20, 2)}），波段趨勢已破，建議出清 100%。`;
+          guardText = `🔴 跌破 20 週生命線（${fmtNum(wma20, 2)}），波段轉空全出`;
+          actionReason = "波段股跌破長期生命線即代表多頭結構結束，建議果斷賣出 100% 把資金收回。";
+        }
       } else if (ma20 > 0 && close < ma20) {
-        groupRank = 1; isRedAlert = pnlPct <= 0; sellPct = 50; badgeCls = "b-sell";
-        guardCls = pnlPct <= 0 ? "guard-red" : "guard-amber";
-        groupLabel = pnlPct > 0 ? "🚨 波段破月線（移動停利）" : "🔴 波段破月線轉弱（先減碼）";
-        enruNote = `跌破 20 日月線（${fmtNum(ma20, 2)}），波段動能轉弱，先到先執行賣出 50%（達 ${stopLimitLabel} 全出）。`;
-        guardText = pnlPct > 0
-          ? `🟡 獲利 ${fmtSign(pnlPct * 100, 1, "%")} 破月線（${fmtNum(ma20, 2)}），先落袋 50%`
-          : `🔴 跌破 20 日月線（${fmtNum(ma20, 2)}），建議先減碼 50% 防大賠`;
-        actionReason = pnlPct > 0
-          ? "波段已有獲利但收盤跌破 20 日線，先停利 50% 保住戰果，若連兩日站不回可全出。"
-          : `收盤跌破 20 日線代表波段轉弱，先減碼 50% 降風險；若續跌至 ${stopLimitLabel} 或破週線立即全撤。`;
+        groupRank = 1; sellPct = 50; badgeCls = "b-sell";
+        if (pnlPct > 0) {
+          actionPriority = 3; isRedAlert = false; guardCls = "guard-amber";
+          prioTag = "第3順位・停利"; prioCls = "b-prio-3";
+          groupLabel = "🚨 波段破月線（移動停利）";
+          enruNote = `帳面仍賺 ${fmtSign(pnlPct * 100, 1, "%")}，但收盤跌破 20 日月線（${fmtNum(ma20, 2)}），先落袋 50%。`;
+          guardText = `🟡 獲利 ${fmtSign(pnlPct * 100, 1, "%")} 破月線（${fmtNum(ma20, 2)}），先落袋 50%`;
+          actionReason = "波段已有獲利但收盤跌破 20 日線，先停利 50% 保住戰果，若連兩日站不回可全出。";
+        } else {
+          actionPriority = 2; isRedAlert = true; guardCls = "guard-red";
+          prioTag = "第2順位・止血"; prioCls = "b-prio-2";
+          groupLabel = "🔴 波段破月線轉弱（先減碼）";
+          enruNote = `跌破 20 日月線（${fmtNum(ma20, 2)}），波段動能轉弱，先到先執行賣出 50%（達 ${stopLimitLabel} 全出）。`;
+          guardText = `🔴 跌破 20 日月線（${fmtNum(ma20, 2)}），建議先減碼 50% 防大賠`;
+          actionReason = `收盤跌破 20 日線代表波段轉弱，先減碼 50% 降風險；若續跌至 ${stopLimitLabel} 或破週線立即全撤。`;
+        }
       } else if (bias20Pct >= 20 && pnlPct >= 0.10) {
-        groupRank = 1; sellPct = 50; badgeCls = "b-amber"; guardCls = "guard-profit";
+        // 第1順位：高檔過熱波段鎖利（反轉最快，優先處理）
+        groupRank = 1; actionPriority = 1; isRedAlert = true; sellPct = 100;
+        badgeCls = "b-amber"; guardCls = "guard-profit";
+        prioTag = "第1順位・鎖利"; prioCls = "b-prio-1";
         groupLabel = "🔥 波段乖離過大（盯 5 日線停利）";
         enruNote = `股價高出 20 日線 +${bias20Pct.toFixed(1)}%（極度過熱），勿苦等破月線才賣！改盯 5 日線（${fmtNum(ma5, 2)}）。`;
-        guardText = `🔥 獲利 ${fmtSign(pnlPct * 100, 1, "%")} 且月線乖離 +${bias20Pct.toFixed(1)}%，先落袋 50%`;
-        actionReason = `短線急漲遠離月線，建議趁強先獲利了結 50%，剩餘改盯 5 日線（${fmtNum(ma5, 2)}）防高檔急殺。`;
+        guardText = `🔥 獲利 ${fmtSign(pnlPct * 100, 1, "%")} 且乖離 +${bias20Pct.toFixed(1)}%，趁高優先鎖利`;
+        actionReason = `高風險波段急拉末端反轉最快，建議趁強先獲利了結（或至少賣出 50%～100%），剩餘緊盯 5 日線（${fmtNum(ma5, 2)}）。`;
       } else if (pnlPct >= 0.15) {
-        badgeCls = "b-core"; guardCls = "guard-profit";
+        groupRank = 3; actionPriority = 6; badgeCls = "b-core"; guardCls = "guard-profit";
         groupLabel = "🎉 波段獲利（守月線移動停利）";
         enruNote = `站穩 20 日線（${fmtNum(ma20, 2)}）且獲利 ${fmtSign(pnlPct * 100, 1, "%")}，沿月線移動停利。`;
         guardText = `🎉 波段獲利 ${fmtSign(pnlPct * 100, 1, "%")}｜守月線（${fmtNum(ma20, 2)}）移動停利`;
         actionReason = "波段趨勢強勁且已達 +15% 獲利，可先分批鎖利，或守住 20 日線續抱讓獲利放大！";
       } else {
+        groupRank = 3; actionPriority = 7;
         enruNote = `站穩 20 日線（${fmtNum(ma20, 2)}）與 20 週線（${fmtNum(wma20, 2)}），波段續抱。`;
         guardText = `🟢 波段趨勢健康｜守月線 ${fmtNum(ma20, 2)} 與 ${stopLimitLabel} 防線`;
         actionReason = "目前站穩月線且未觸及停損防線，照紀律續抱觀察即可。";
@@ -1024,18 +1084,20 @@ function evaluatePortfolioJS(rows) {
       ...r, name, close, chgPct, ma5, ma20, wma20, bias20Pct, fLots, tLots,
       marketVal, costVal, pnlAmt, pnlPct, estDiv, estYield, isBlackK, isCore, isObserve,
       stratMeta, stopLimit, stopLimitLabel, hitLossStop, isRedAlert,
+      actionPriority, prioTag, prioCls,
       guardCls, guardText, guardRule, groupRank, groupLabel, badgeCls, sellPct,
       enruNote, daxiaNote, actionReason
     };
   });
 
-  // 排序：紅燈停損最優先 → 其他賣訊 → 買進／到價 → 續抱／觀察
-  list.sort(
-    (a, b) =>
-      (b.isRedAlert ? 1 : 0) - (a.isRedAlert ? 1 : 0) ||
-      a.groupRank - b.groupRank ||
-      b.marketVal - a.marketVal
-  );
+  // 嚴格依賣出 5 階優先順序排序：
+  // 1(🔥過熱鎖利) → 2(🔴虧損紅燈止血，虧越深越靠前) → 3(🚨獲利移動停利) → 4(🧹退場調節) → 5(💎可買) → 6(觀察/重檢) → 7(🛡️安心續抱)
+  list.sort((a, b) => {
+    if (a.actionPriority !== b.actionPriority) return a.actionPriority - b.actionPriority;
+    if (a.actionPriority === 1) return b.bias20Pct - a.bias20Pct; // 過熱程度越高越靠前
+    if (a.actionPriority === 2) return a.pnlPct - b.pnlPct;       // 虧損越深越靠前（例如 -35% 排在 -19% 前面）
+    return b.marketVal - a.marketVal;
+  });
   return list;
 }
 
@@ -1081,6 +1143,47 @@ function renderPrivateViews() {
 function setHoldFilter(tag) {
   activeHoldFilter = tag;
   renderPortfolioOverview();
+}
+
+// 單張卡片點擊收合／展開（只切換 DOM 狀態，不整頁重畫，流暢且保留已展開的 30 日迷你圖）
+function toggleCardOpen(section, stockId) {
+  const setObj = section === "sell" ? expandedSellIds : expandedHoldIds;
+  const cardEl = document.getElementById(`card-${section}-${stockId}`);
+  if (!cardEl) return;
+  if (setObj.has(stockId)) {
+    setObj.delete(stockId);
+    cardEl.classList.remove("is-open");
+  } else {
+    setObj.add(stockId);
+    cardEl.classList.add("is-open");
+  }
+  syncToggleAllBtn(section);
+}
+
+// 一鍵「全部展開 / 全部收合」
+function toggleAllCards(section) {
+  const setObj = section === "sell" ? expandedSellIds : expandedHoldIds;
+  const cards = document.querySelectorAll(`.stock-card.collapsible[data-section="${section}"]`);
+  const allOpen = cards.length > 0 && Array.from(cards).every((el) => el.classList.contains("is-open"));
+  cards.forEach((el) => {
+    const sid = el.dataset.sid;
+    if (allOpen) {
+      setObj.delete(sid);
+      el.classList.remove("is-open");
+    } else {
+      setObj.add(sid);
+      el.classList.add("is-open");
+    }
+  });
+  syncToggleAllBtn(section);
+}
+
+function syncToggleAllBtn(section) {
+  const btn = document.getElementById(`toggle-all-${section}`);
+  if (!btn) return;
+  const cards = document.querySelectorAll(`.stock-card.collapsible[data-section="${section}"]`);
+  const allOpen = cards.length > 0 && Array.from(cards).every((el) => el.classList.contains("is-open"));
+  btn.textContent = allOpen ? "📁 全部收合" : "📂 全部展開";
 }
 
 function renderPortfolioOverview() {
@@ -1149,7 +1252,13 @@ function renderPortfolioOverview() {
     </div>
   `;
 
-  // 一鍵策略篩選鈕
+  const visible = items.filter((x) => {
+    if (activeHoldFilter === "全部") return true;
+    if (activeHoldFilter === "紅燈警示") return x.groupRank === 1 || x.isRedAlert;
+    return x.strategy === activeHoldFilter;
+  });
+
+  // 一鍵策略篩選鈕 ＋ 全部展開／全部收合按鈕
   const filterBar = document.getElementById("portfolio-filter-bar");
   if (filterBar) {
     const cnt = (k) => items.filter((x) => x.strategy === k).length;
@@ -1163,59 +1272,69 @@ function renderPortfolioOverview() {
     if (cnt("觀察追蹤") > 0) pills.push({ key: "觀察追蹤", label: `👀 觀察追蹤（${cnt("觀察追蹤")}）` });
     if (cnt("預計退場") > 0) pills.push({ key: "預計退場", label: `⏳ 預計退場（${cnt("預計退場")}）` });
 
-    filterBar.innerHTML = `<div class="filter-pills">` + pills.map((p) => `
-      <button class="pill-btn ${activeHoldFilter === p.key ? "active" : ""}" onclick="setHoldFilter('${p.key}')">${p.label}</button>
-    `).join("") + `</div>`;
+    const allOpen = visible.length > 0 && visible.every((x) => expandedHoldIds.has(x.stock_id));
+    filterBar.innerHTML = `
+      <div class="hold-toolbar">
+        <div class="filter-pills">
+          ${pills.map((p) => `<button class="pill-btn ${activeHoldFilter === p.key ? "active" : ""}" onclick="setHoldFilter('${p.key}')">${p.label}</button>`).join("")}
+        </div>
+        ${visible.length ? `<button type="button" id="toggle-all-hold" class="toggle-all-btn" onclick="toggleAllCards('hold')">${allOpen ? "📁 全部收合" : "📂 全部展開"}</button>` : ""}
+      </div>
+    `;
   }
-
-  const visible = items.filter((x) => {
-    if (activeHoldFilter === "全部") return true;
-    if (activeHoldFilter === "紅燈警示") return x.groupRank === 1 || x.isRedAlert;
-    return x.strategy === activeHoldFilter;
-  });
 
   if (!visible.length) {
     document.getElementById("portfolio-list").innerHTML = `<div class="empty-state">目前「${activeHoldFilter}」分類下沒有標的。</div>`;
     return;
   }
 
-  document.getElementById("portfolio-list").innerHTML = visible.map((x, idx) => `
-    <div class="stock-card ${x.isRedAlert ? "card-red-alert" : ""}">
-      <div class="stock-head">
-        <div>
-          <div class="stock-name">${x.stock_id} ${x.name}</div>
-          <span class="badge ${x.stratMeta.badgeCls}">${x.stratMeta.label}</span>
-          <span class="badge ${x.badgeCls}">${x.groupLabel}</span>
+  // 預設全部收合，點擊卡片頂部摘要列展開完整診斷
+  document.getElementById("portfolio-list").innerHTML = visible.map((x, idx) => {
+    const isOpen = expandedHoldIds.has(x.stock_id);
+    return `
+      <div id="card-hold-${x.stock_id}" data-section="hold" data-sid="${x.stock_id}" class="stock-card collapsible ${x.isRedAlert ? "card-red-alert" : ""} ${isOpen ? "is-open" : ""}">
+        <div class="card-summary" onclick="toggleCardOpen('hold','${x.stock_id}')">
+          <div class="summary-left">
+            <div class="stock-name">${x.stock_id} ${x.name}</div>
+            ${x.prioTag ? `<span class="badge ${x.prioCls}">${x.prioTag}</span>` : ""}
+            <span class="badge ${x.stratMeta.badgeCls}">${x.stratMeta.label}</span>
+            <span class="badge ${x.badgeCls}">${x.groupLabel}</span>
+          </div>
+          <div class="summary-right">
+            <div class="stock-price">
+              <div>現價 ${fmtNum(x.close, 2)} <span class="${signCls(x.chgPct)}" style="font-size:0.8rem;">(${fmtSign(x.chgPct, 2, "%")})</span></div>
+              ${x.isObserve
+                ? `<div class="muted" style="font-size:0.82rem;">${x.avg_cost > 0 ? "目標買價 " + fmtNum(x.avg_cost, 2) : "尚未設目標價"}</div>`
+                : `<div class="${signCls(x.pnlAmt)}" style="font-size:0.85rem;">${x.pnlAmt >= 0 ? "+" : ""}${fmtInt(x.pnlAmt)} 元（${fmtSign(x.pnlPct * 100, 1, "%")}）</div>`}
+            </div>
+            <span class="chevron-ico" aria-hidden="true">▾</span>
+          </div>
         </div>
-        <div class="stock-price">
-          <div>現價 ${fmtNum(x.close, 2)} <span class="${signCls(x.chgPct)}" style="font-size:0.8rem;">(${fmtSign(x.chgPct, 2, "%")})</span></div>
-          ${x.isObserve
-            ? `<div class="muted" style="font-size:0.82rem;">${x.avg_cost > 0 ? "目標買價 " + fmtNum(x.avg_cost, 2) : "尚未設目標價"}</div>`
-            : `<div class="${signCls(x.pnlAmt)}" style="font-size:0.85rem;">${x.pnlAmt >= 0 ? "+" : ""}${fmtInt(x.pnlAmt)} 元（${fmtSign(x.pnlPct * 100, 1, "%")}）</div>`}
+
+        <div class="card-details">
+          <div class="guard-banner ${x.guardCls}">
+            <span>${x.guardText}</span>
+            <span class="guard-rule">${x.guardRule}</span>
+          </div>
+
+          ${renderChipsHtml(x.fLots, x.tLots, x.bias20Pct)}
+
+          <div class="kv-row">
+            ${x.isObserve ? "" : `<span>持股：<strong>${fmtInt(x.shares)} 股</strong></span><span>均價：${fmtNum(x.avg_cost, 2)}</span><span>市值：$${fmtInt(x.marketVal)}</span>`}
+            <span>5 日線：${fmtNum(x.ma5, 2)}</span>
+            <span>月線：${fmtNum(x.ma20, 2)}</span>
+            ${x.estYield > 0 ? `<span>殖利率：<strong class="gold">${(x.estYield * 100).toFixed(2)}%</strong></span>` : ""}
+          </div>
+          <div class="dual-views">
+            <div class="view-box"><div class="view-title">⚔️ 恩如視角（趨勢／損比）</div>${x.enruNote}</div>
+            <div class="view-box"><div class="view-title">📜 大俠視角（息收／體質）</div>${x.daxiaNote}</div>
+          </div>
+          <div class="reason-text"><strong>🕯️ 綜合建議：</strong>${x.actionReason}</div>
+          ${renderCardToolsHtml(x.stock_id, "hold-" + idx)}
         </div>
       </div>
-
-      <div class="guard-banner ${x.guardCls}">
-        <span>${x.guardText}</span>
-        <span class="guard-rule">${x.guardRule}</span>
-      </div>
-
-      ${renderChipsHtml(x.fLots, x.tLots, x.bias20Pct)}
-
-      <div class="kv-row">
-        ${x.isObserve ? "" : `<span>持股：<strong>${fmtInt(x.shares)} 股</strong></span><span>均價：${fmtNum(x.avg_cost, 2)}</span><span>市值：$${fmtInt(x.marketVal)}</span>`}
-        <span>5 日線：${fmtNum(x.ma5, 2)}</span>
-        <span>月線：${fmtNum(x.ma20, 2)}</span>
-        ${x.estYield > 0 ? `<span>殖利率：<strong class="gold">${(x.estYield * 100).toFixed(2)}%</strong></span>` : ""}
-      </div>
-      <div class="dual-views">
-        <div class="view-box"><div class="view-title">⚔️ 恩如視角（趨勢／損比）</div>${x.enruNote}</div>
-        <div class="view-box"><div class="view-title">📜 大俠視角（息收／體質）</div>${x.daxiaNote}</div>
-      </div>
-      <div class="reason-text"><strong>🕯️ 綜合建議：</strong>${x.actionReason}</div>
-      ${renderCardToolsHtml(x.stock_id, "hold-" + idx)}
-    </div>
-  `).join("");
+    `;
+  }).join("");
 }
 
 /* ==================== 十、今日買股配置（綠燈選項 A）與今日賣股計畫 ==================== */
@@ -1395,34 +1514,49 @@ function renderSellPlanUnlocked() {
       </div>
     `;
   } else {
+    const allOpen = sellList.every((x) => expandedSellIds.has(x.stock_id));
+    html += `
+      <div class="hold-toolbar">
+        <span class="muted small-txt">已依「🔥過熱鎖利 → 🔴虧損止血 → 🚨移動停利 → 🧹退場調節」排好，點卡片展開明細</span>
+        <button type="button" id="toggle-all-sell" class="toggle-all-btn" onclick="toggleAllCards('sell')">${allOpen ? "📁 全部收合" : "📂 全部展開"}</button>
+      </div>
+    `;
     html += sellList.map((x, idx) => {
       const sellShares = Math.max(1, Math.round(x.shares * (x.sellPct / 100)));
+      const isOpen = expandedSellIds.has(x.stock_id);
       return `
-        <div class="stock-card ${x.isRedAlert ? "card-red-alert" : ""}" style="border-color:var(--sell-bd);">
-          <div class="stock-head">
-            <div>
+        <div id="card-sell-${x.stock_id}" data-section="sell" data-sid="${x.stock_id}" class="stock-card collapsible ${x.isRedAlert ? "card-red-alert" : ""} ${isOpen ? "is-open" : ""}" style="border-color:var(--sell-bd);">
+          <div class="card-summary" onclick="toggleCardOpen('sell','${x.stock_id}')">
+            <div class="summary-left">
               <div class="stock-name">${x.stock_id} ${x.name}</div>
+              ${x.prioTag ? `<span class="badge ${x.prioCls}">${x.prioTag}</span>` : ""}
               <span class="badge ${x.stratMeta.badgeCls}">${x.stratMeta.label}</span>
-              <span class="badge b-sell">建議賣出佔比：${x.sellPct}%</span>
+              <span class="badge b-sell">建議賣出：${x.sellPct}%</span>
             </div>
-            <div class="stock-price">
-              <div class="txt-sell">約賣出 ${fmtInt(sellShares)} 股 / 共 ${fmtInt(x.shares)} 股</div>
-              <div class="${signCls(x.pnlPct)}" style="font-size:0.82rem;">
-                現價 ${fmtNum(x.close, 2)}（帳面 ${fmtSign(x.pnlPct * 100, 1, "%")}）
+            <div class="summary-right">
+              <div class="stock-price">
+                <div class="txt-sell">約賣 ${fmtInt(sellShares)} / ${fmtInt(x.shares)} 股</div>
+                <div class="${signCls(x.pnlPct)}" style="font-size:0.82rem;">
+                  現價 ${fmtNum(x.close, 2)}（${fmtSign(x.pnlPct * 100, 1, "%")}）
+                </div>
               </div>
+              <span class="chevron-ico" aria-hidden="true">▾</span>
             </div>
           </div>
-          <div class="guard-banner ${x.guardCls}">
-            <span>${x.guardText}</span>
-            <span class="guard-rule">${x.guardRule}</span>
+
+          <div class="card-details">
+            <div class="guard-banner ${x.guardCls}">
+              <span>${x.guardText}</span>
+              <span class="guard-rule">${x.guardRule}</span>
+            </div>
+            ${renderChipsHtml(x.fLots, x.tLots, x.bias20Pct)}
+            <div class="dual-views">
+              <div class="view-box"><div class="view-title">⚔️ 恩如視角（趨勢／損比）</div>${x.enruNote}</div>
+              <div class="view-box"><div class="view-title">📜 大俠視角（息收／體質）</div>${x.daxiaNote}</div>
+            </div>
+            <div class="reason-text"><strong>🕯️ 賣出原因：</strong>${x.actionReason}</div>
+            ${renderCardToolsHtml(x.stock_id, "sell-" + idx)}
           </div>
-          ${renderChipsHtml(x.fLots, x.tLots, x.bias20Pct)}
-          <div class="dual-views">
-            <div class="view-box"><div class="view-title">⚔️ 恩如視角（趨勢／損比）</div>${x.enruNote}</div>
-            <div class="view-box"><div class="view-title">📜 大俠視角（息收／體質）</div>${x.daxiaNote}</div>
-          </div>
-          <div class="reason-text"><strong>🕯️ 賣出原因：</strong>${x.actionReason}</div>
-          ${renderCardToolsHtml(x.stock_id, "sell-" + idx)}
         </div>
       `;
     }).join("");

@@ -13,7 +13,7 @@
   <link rel="icon" href="./icon.svg" type="image/svg+xml" />
   <link rel="apple-touch-icon" href="./icon.svg" />
   <!-- 版本號 v=morandi3：更新時強制手機瀏覽器抓取新版樣式，不吃舊快取 -->
-  <link rel="stylesheet" href="./style.css?v=morandi3" />
+  <link rel="stylesheet" href="./style.css?v=morandi4" />
   <title>🕯️Nāsaṅsimo</title>
 </head>
 <body>
@@ -144,7 +144,7 @@
       <!-- 3-1. 庫存總覽 -->
       <div id="sub-hold" class="sub-panel active">
         <div class="card">
-          <h2 class="card-title"><span>📦 私房庫存總覽（5：3：2 三策略＋紅燈防守）</span></h2>
+          <h2 class="card-title"><span>📦 私房庫存總覽（依賣出 5 階順序排列・點卡片展開）</span></h2>
           <p class="desc-txt">
             試算表 strategy 欄支援：<strong>穩健領息</strong>（核心不賣／-15% 重檢）、<strong>價值拉回</strong>（-10% 紅燈／破週線）、<strong>強勢波段</strong>（-8% 紅燈／破月線）、<strong>觀察追蹤</strong>（自選目標價）與<strong>預計退場</strong>。
           </p>
@@ -160,7 +160,7 @@
       <!-- 3-2. 今日賣股計畫 -->
       <div id="sub-sell" class="sub-panel">
         <div class="card">
-          <h2 class="card-title"><span>⚖️ 今日賣股計畫與減碼佔比</span></h2>
+          <h2 class="card-title"><span>⚖️ 今日賣股計畫（依 5 階優先順序排列）</span></h2>
           <p class="desc-txt">🛡️ 穩健領息（核心不賣）與 👀 觀察追蹤已自動排除；本區針對「🚀 強勢波段（-8%）」、「💎 價值拉回（-10%）」與「⏳ 預計退場」提供停損停利指引。</p>
           <div id="sell-plan-content"></div>
         </div>
@@ -204,6 +204,6 @@
   </nav>
 
   <!-- 版本號 v=morandi3：與 style.css 同步更新防快取 -->
-  <script src="./app.js?v=morandi3"></script>
+  <script src="./app.js?v=morandi4"></script>
 </body>
 </html>
