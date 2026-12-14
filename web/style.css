@@ -1,34 +1,56 @@
+/* ==============================================================================
+   Nāsaṅsimo 視覺樣式表 (web/style.css)
+   主題：「宣紙莫蘭迪・青瓷暖金星卷」
+   【維護說明】
+     全站顏色皆集中在下方 :root 變數區管理，每組色碼旁均標示「中文色名＋用途」；
+     日後若想微調配色，只需修改 :root 裡的色碼，全站所有元件就會同步套用。
+   ============================================================================== */
+
 :root {
-  --bg: #f5f0e6;
-  --bg-soft: #ede6d8;
-  --card: #fbf9f4;
-  --card-2: #f3ede1;
-  --border: rgba(156, 123, 66, 0.28);
-  --border-strong: rgba(156, 123, 66, 0.58);
-  --gold: #8c6a32;
-  --gold-soft: #b08d52;
-  --jade: #4d7367;
-  --jade-soft: rgba(77, 115, 103, 0.13);
-  --terra: #b2584c;
-  --terra-soft: rgba(178, 88, 76, 0.13);
-  --slate: #647b8c;
-  --text: #352f28;
-  --text-soft: #4e463d;
-  --muted: #7c7366;
-  --up: #b84a42;
-  --down: #3f7d65;
-  --sell-bg: rgba(178, 88, 76, 0.14);
-  --sell-bd: #c26d61;
-  --buy-bg: rgba(77, 115, 103, 0.14);
-  --buy-bd: #5e8a7c;
-  --core-bg: rgba(156, 123, 66, 0.14);
-  --core-bd: #a8864d;
-  --watch-bg: rgba(100, 123, 140, 0.13);
-  --watch-bd: #8097a8;
+  /* --- 1. 宣紙基底與卡片階層 --- */
+  --bg: #f5f0e6;                     /* 宣紙米白：全頁主背景底色（柔光護眼） */
+  --bg-soft: #ede6d8;                /* 淺暖亞麻：次級背景或柔化區塊底色 */
+  --card: #fbf9f4;                   /* 象牙宣白：主卡片底色（與背景做出柔和層次） */
+  --card-2: #f3ede1;                 /* 暖茶宣紙：內層子卡片、股票卡片與數據格底色 */
+  --border: rgba(156, 123, 66, 0.28);/* 淡暖金線：一般卡片與分隔線框（28% 透明） */
+  --border-strong: rgba(156, 123, 66, 0.58); /* 濃暖金線：強調框線與輸入框邊框 */
+
+  /* --- 2. 品牌主輔色（莫蘭迪暖金 × 青瓷 × 陶土） --- */
+  --gold: #8c6a32;                   /* 古卷暖金：品牌標題、卡片標題、重點金額 */
+  --gold-soft: #b08d52;              /* 柔和琥珀金：說明文左側裝飾線條 */
+  --jade: #4d7367;                   /* 莫蘭迪青瓷綠：主按鈕、選中分頁、拉回策略主色 */
+  --jade-soft: rgba(77, 115, 103, 0.13);  /* 淺青瓷底：安全燈號、解鎖狀態條、綠燈提醒 */
+  --terra: #b2584c;                  /* 陶土赤紅：印章、篩選啟用色、波段與警戒色 */
+  --terra-soft: rgba(178, 88, 76, 0.13);  /* 淺陶土底：賣出警戒與過熱提醒襯底 */
+  --slate: #647b8c;                  /* 霧藍灰：觀察追蹤、往年慣例等中性標籤色 */
+
+  /* --- 3. 文字層級色（柔和深墨棕，比純黑久看不累） --- */
+  --text: #352f28;                   /* 深墨胡桃棕：主要標題與重要數值文字 */
+  --text-soft: #4e463d;              /* 淺墨褐：內文、白話分析列點文字 */
+  --muted: #7c7366;                  /* 暖灰褐：日期、標籤說明、次要輔助文字 */
+
+  /* --- 4. 台股漲跌專用色（紅漲綠跌，調降刺眼度） --- */
+  --up: #b84a42;                     /* 溫潤朱紅：台股上漲、正報酬、法人買超 */
+  --down: #3f7d65;                   /* 松石青綠：台股下跌、負報酬、法人賣超 */
+
+  /* --- 5. 徽章與燈號狀態色（紅／琥珀／綠／暖金／灰藍） --- */
+  --sell-bg: rgba(178, 88, 76, 0.14);/* 淺赤紅底：賣出與停損紅燈徽章 */
+  --sell-bd: #c26d61;                /* 磚紅框：賣出卡片外框與紅燈邊框 */
+  --buy-bg: rgba(77, 115, 103, 0.14);/* 淺青瓷底：可買進與便宜區徽章 */
+  --buy-bd: #5e8a7c;                 /* 青瓷框：可買進徽章框線 */
+  --core-bg: rgba(156, 123, 66, 0.14);/* 淺暖金底：穩健領息與獲利達標徽章 */
+  --core-bd: #a8864d;                /* 暖金框：核心保護與獲利徽章框線 */
+  --watch-bg: rgba(100, 123, 140, 0.13); /* 淺霧藍底：一般觀察與預計退場徽章 */
+  --watch-bd: #8097a8;               /* 霧藍框：觀察與退場徽章框線 */
+  --amber-bg: rgba(196, 142, 54, 0.16);  /* 淺琥珀黃底：-15% 重檢、破月線緩衝、VIX 波動警示 */
+  --amber-bd: #c48e36;               /* 琥珀金框：黃燈／過熱警示邊框 */
+  --amber-txt: #8a5c14;              /* 深琥珀棕：黃燈警示深色文字（高對比好讀） */
 }
 
+/* 全站盒模型修正（避免寬度因內距撐破手機螢幕）與消除點擊藍底 */
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 
+/* 頁面主體：宣紙漸層底紋＋底部預留 84px 空間給固定導覽列 */
 body {
   margin: 0;
   font-family: "Noto Serif TC", "Songti TC", "PingFang TC", "Microsoft JhengHei", serif;
@@ -42,18 +64,21 @@ body {
   padding-bottom: 84px;
 }
 
+/* 通用輔助排版類 */
 .sans { font-family: "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", system-ui, sans-serif; }
 .small-txt { font-size: 0.78rem; }
 .desc-txt { color: var(--muted); font-size: 0.85rem; margin: 0 0 12px; }
 .full-w { width: 100% !important; max-width: 100% !important; }
 .divider-top { margin-top: 16px; padding-top: 12px; border-top: 1px dashed var(--border); }
 
-/* 宣紙卷首 */
+/* ==============================================================================
+   頂部宣紙卷首（毛玻璃半透明吸頂列）
+   ============================================================================== */
 header.hero {
   position: sticky;
   top: 0;
   z-index: 40;
-  background: rgba(245, 240, 230, 0.94);
+  background: rgba(245, 240, 230, 0.94); /* 94% 不透明宣紙米白 */
   backdrop-filter: blur(10px);
   border-bottom: 1px solid var(--border);
   padding: 11px 16px;
@@ -91,15 +116,18 @@ header.hero {
   white-space: nowrap;
 }
 
+/* 主內容容器與分頁淡入切換動畫 */
 main { max-width: 980px; margin: 0 auto; padding: 14px 14px 28px; }
 .tab-panel, .sub-panel { display: none; }
 .tab-panel.active, .sub-panel.active { display: block; animation: fadeIn 0.2s ease; }
 @keyframes fadeIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
 
-/* 今日守財箴言橫幅 */
+/* ==============================================================================
+   今日守財箴言橫幅
+   ============================================================================== */
 .motto-scroll {
   position: relative;
-  background: linear-gradient(135deg, #fcfaf5 0%, #f2ebe0 100%);
+  background: linear-gradient(135deg, #fcfaf5 0%, #f2ebe0 100%); /* 柔白宣紙漸層至暖亞麻 */
   border: 1px solid var(--border-strong);
   border-left: 4px solid var(--terra);
   border-radius: 12px;
@@ -124,7 +152,9 @@ main { max-width: 980px; margin: 0 auto; padding: 14px 14px 28px; }
 }
 .motto-sub { font-size: 0.8rem; color: var(--muted); margin-top: 4px; }
 
-/* 卡片與標題 */
+/* ==============================================================================
+   通用卡片與子分頁按鈕
+   ============================================================================== */
 .card {
   background: var(--card);
   border: 1px solid var(--border);
@@ -162,12 +192,14 @@ main { max-width: 980px; margin: 0 auto; padding: 14px 14px 28px; }
 }
 .sub-btn.active {
   background: var(--jade);
-  color: #fcfaf5;
+  color: #fcfaf5; /* 淺象牙白字 */
   border-color: var(--jade);
   box-shadow: 0 3px 10px rgba(77, 115, 103, 0.24);
 }
 
-/* 大盤燈號 */
+/* ==============================================================================
+   分頁 1：大盤三色燈號、美股＋VIX 格線、台指期夜盤卡
+   ============================================================================== */
 .light-banner {
   display: flex;
   flex-wrap: wrap;
@@ -179,20 +211,21 @@ main { max-width: 980px; margin: 0 auto; padding: 14px 14px 28px; }
   margin-bottom: 12px;
   border: 1px solid var(--border);
 }
-.light-red { background: rgba(184, 74, 66, 0.1); border-color: rgba(184, 74, 66, 0.38); }
-.light-yellow { background: rgba(184, 138, 58, 0.13); border-color: rgba(184, 138, 58, 0.45); }
-.light-green { background: rgba(77, 115, 103, 0.12); border-color: rgba(77, 115, 103, 0.42); }
+.light-red { background: rgba(184, 74, 66, 0.10); border-color: rgba(184, 74, 66, 0.38); }    /* 多方紅燈 */
+.light-yellow { background: rgba(184, 138, 58, 0.13); border-color: rgba(184, 138, 58, 0.45); } /* 盤整黃燈 */
+.light-green { background: rgba(77, 115, 103, 0.12); border-color: rgba(77, 115, 103, 0.42); }  /* 空方綠燈 */
 
 .notice-green {
   background: var(--jade-soft);
   border: 1px solid rgba(77, 115, 103, 0.38);
-  color: #2f594c;
+  color: #2f594c; /* 深青瓷文字 */
   padding: 10px 12px;
   border-radius: 10px;
   font-size: 0.86rem;
   margin-bottom: 12px;
 }
 
+/* 文字色快速類 */
 .big-num { font-size: 1.55rem; font-weight: 700; }
 .up { color: var(--up); }
 .down { color: var(--down); }
@@ -200,10 +233,15 @@ main { max-width: 980px; margin: 0 auto; padding: 14px 14px 28px; }
 .muted { color: var(--muted); }
 .txt-sell { color: var(--terra); font-weight: 700; }
 .txt-buy { color: var(--jade); font-weight: 700; }
+.txt-amber { color: var(--amber-txt); font-weight: 700; }
 .txt-body { color: var(--text-soft); }
 
+/* 響應式數據格線（4 欄與 3 欄；手機自動折成 2 欄） */
 .grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
-@media (max-width: 720px) { .grid-4 { grid-template-columns: repeat(2, 1fr); } }
+.grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+@media (max-width: 720px) {
+  .grid-4, .grid-3 { grid-template-columns: repeat(2, 1fr); }
+}
 
 .mini-box {
   background: var(--card-2);
@@ -211,31 +249,60 @@ main { max-width: 980px; margin: 0 auto; padding: 14px 14px 28px; }
   border-radius: 10px;
   padding: 10px 12px;
 }
+.mini-box.vix-warn {
+  background: var(--amber-bg);
+  border-color: var(--amber-bd);
+}
 .mini-label { font-size: 0.78rem; color: var(--muted); }
 .mini-val { font-size: 1.05rem; font-weight: 700; margin-top: 2px; color: var(--text); }
-.mini-sub { font-size: 0.8rem; margin-top: 2px; }
+.mini-sub { font-size: 0.79rem; margin-top: 2px; }
 
+/* 台指期夜盤收盤條（附外部查核捷徑） */
+.night-bar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--card-2);
+  border: 1px solid var(--border);
+  font-size: 0.84rem;
+}
+.night-links { display: flex; gap: 6px; flex-wrap: wrap; }
+
+/* SVG 走勢圖容器（大盤 90 日與個股 30 日共用） */
 .chart-wrap {
   width: 100%;
-  background: #faf7f0;
+  background: #faf7f0; /* 極淺米宣紙畫布底 */
   border: 1px solid rgba(156, 123, 66, 0.22);
   border-radius: 12px;
   padding: 10px 8px 6px;
   margin: 10px 0 12px;
 }
+.mini-chart-panel {
+  margin-top: 8px;
+  background: #faf7f0;
+  border: 1px solid rgba(156, 123, 66, 0.24);
+  border-radius: 10px;
+  padding: 8px 8px 4px;
+}
 .chart-legend {
   display: flex;
   flex-wrap: wrap;
-  gap: 14px;
-  font-size: 0.76rem;
+  gap: 12px;
+  font-size: 0.75rem;
   color: var(--muted);
-  padding: 0 6px 6px;
+  padding: 0 6px 5px;
 }
 .dot { display: inline-block; width: 10px; height: 3px; vertical-align: middle; margin-right: 4px; border-radius: 2px; }
 
 ul.clue-list { margin: 0; padding-left: 18px; color: var(--text-soft); }
-ul.clue-list li { margin-bottom: 8px; font-size: 0.93rem; }
+ul.clue-list li { margin-bottom: 8px; font-size: 0.92rem; }
 
+/* 今日結論框與按鈕 */
 .verdict-box {
   border-radius: 14px;
   padding: 16px;
@@ -252,11 +319,12 @@ ul.clue-list li { margin-bottom: 8px; font-size: 0.93rem; }
   padding: 10px 16px;
   border-radius: 10px;
   border: 1px solid var(--jade);
-  background: linear-gradient(135deg, #5d8478, #46695e);
+  background: linear-gradient(135deg, #5d8478, #46695e); /* 青瓷立體漸層 */
   color: #fcfaf5;
   font-weight: 700;
   font-size: 0.9rem;
   cursor: pointer;
+  text-decoration: none;
 }
 .cta-btn.secondary {
   background: var(--card);
@@ -265,6 +333,52 @@ ul.clue-list li { margin-bottom: 8px; font-size: 0.93rem; }
 }
 .cta-btn.small { padding: 5px 11px; font-size: 0.8rem; }
 
+/* ==============================================================================
+   5：3：2 部位配置現況條（私房庫存總覽用）
+   ============================================================================== */
+.alloc-mix-card {
+  background: var(--card-2);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 11px 13px;
+  margin-bottom: 12px;
+}
+.alloc-mix-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: var(--gold);
+  margin-bottom: 8px;
+}
+.alloc-bar {
+  display: flex;
+  height: 10px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: rgba(156, 123, 66, 0.14);
+  margin-bottom: 8px;
+}
+.alloc-seg-div { background: #9c7b42; } /* 古卷暖金：穩健領息（目標 50%） */
+.alloc-seg-val { background: #4d7367; } /* 莫蘭迪青瓷：價值拉回（目標 30%） */
+.alloc-seg-swg { background: #b2584c; } /* 陶土赤紅：強勢波段（目標 20%） */
+.alloc-seg-ext { background: #7f8f9b; } /* 灰藍石板：預計退場 */
+.alloc-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  font-size: 0.78rem;
+  color: var(--text-soft);
+}
+.alloc-legend span { display: inline-flex; align-items: center; gap: 5px; }
+.alloc-dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; }
+
+/* ==============================================================================
+   個股與庫存卡片、防守燈號橫幅、法人籌碼與外部查核捷徑
+   ============================================================================== */
 .stock-card {
   background: var(--card-2);
   border: 1px solid rgba(156, 123, 66, 0.22);
@@ -272,10 +386,37 @@ ul.clue-list li { margin-bottom: 8px; font-size: 0.93rem; }
   padding: 13px 14px;
   margin-bottom: 10px;
 }
+/* 觸及 -8%／-10% 損比紅燈或破週線時的強化外框 */
+.stock-card.card-red-alert {
+  border: 1.5px solid var(--sell-bd);
+  background: linear-gradient(180deg, rgba(178, 88, 76, 0.08) 0%, var(--card-2) 48%);
+  box-shadow: 0 4px 14px rgba(178, 88, 76, 0.12);
+}
 .stock-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; flex-wrap: wrap; }
 .stock-name { font-size: 1.02rem; font-weight: 700; color: var(--text); }
 .stock-price { text-align: right; font-weight: 700; color: var(--text); }
 
+/* 單股防守狀態橫幅（紅燈停損／琥珀觀察／暖金獲利／青瓷安全） */
+.guard-banner {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+  padding: 7px 10px;
+  border-radius: 9px;
+  font-size: 0.81rem;
+  font-weight: 700;
+  border: 1px solid transparent;
+}
+.guard-red { background: rgba(184, 74, 66, 0.14); border-color: rgba(184, 74, 66, 0.45); color: #932f28; }
+.guard-amber { background: var(--amber-bg); border-color: rgba(196, 142, 54, 0.45); color: var(--amber-txt); }
+.guard-profit { background: rgba(156, 123, 66, 0.15); border-color: rgba(156, 123, 66, 0.42); color: #7a581c; }
+.guard-safe { background: var(--jade-soft); border-color: rgba(77, 115, 103, 0.34); color: #2f5c4e; }
+.guard-rule { font-size: 0.74rem; font-weight: 600; opacity: 0.88; }
+
+/* 標籤膠囊群組（策略標籤、狀態、法人籌碼、過熱警示） */
 .badge {
   display: inline-block;
   padding: 2px 8px;
@@ -290,11 +431,35 @@ ul.clue-list li { margin-bottom: 8px; font-size: 0.93rem; }
 .b-buy { background: var(--buy-bg); border-color: var(--buy-bd); color: #2f6151; }
 .b-core { background: var(--core-bg); border-color: var(--core-bd); color: #7a5a24; }
 .b-watch { background: var(--watch-bg); border-color: var(--watch-bd); color: #475e70; }
+.b-amber { background: var(--amber-bg); border-color: var(--amber-bd); color: var(--amber-txt); }
 
-.kv-row { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 8px; font-size: 0.82rem; color: var(--muted); }
+/* 五種策略專屬辨識膠囊 */
+.b-tag-div { background: rgba(156, 123, 66, 0.16); border-color: #b08d52; color: #75541d; }   /* 穩健領息 */
+.b-tag-val { background: rgba(77, 115, 103, 0.15); border-color: #5e8a7c; color: #2b5a4b; }   /* 價值拉回 */
+.b-tag-swg { background: rgba(178, 88, 76, 0.14); border-color: #c26d61; color: #93382d; }    /* 強勢波段 */
+.b-tag-obs { background: rgba(100, 123, 140, 0.15); border-color: #8097a8; color: #3d5669; }  /* 觀察追蹤 */
+.b-tag-ext { background: rgba(124, 115, 102, 0.15); border-color: #9b9082; color: #595045; }  /* 預計退場 */
+
+/* 三大法人籌碼與過熱防雷列 */
+.chip-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.chip-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 0.73rem;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+}
+.chip-buy { background: rgba(184, 74, 66, 0.10); border-color: rgba(184, 74, 66, 0.30); color: var(--up); }     /* 法人買超紅 */
+.chip-sell { background: rgba(63, 125, 101, 0.10); border-color: rgba(63, 125, 101, 0.30); color: var(--down); }/* 法人賣超綠 */
+.chip-hot { background: var(--amber-bg); border-color: var(--amber-bd); color: var(--amber-txt); }              /* 正乖離過熱 */
+
+.kv-row { display: flex; flex-wrap: wrap; gap: 10px 12px; margin-top: 8px; font-size: 0.82rem; color: var(--muted); }
 .reason-text {
   margin-top: 8px;
-  font-size: 0.87rem;
+  font-size: 0.86rem;
   color: var(--text-soft);
   background: rgba(255, 255, 255, 0.58);
   padding: 8px 10px;
@@ -318,7 +483,41 @@ ul.clue-list li { margin-bottom: 8px; font-size: 0.93rem; }
 }
 .view-title { font-weight: 700; color: var(--gold); margin-bottom: 2px; font-size: 0.8rem; }
 
-/* 暗號門鎖 */
+/* 卡片底部操作列（站內迷你走勢展開鈕 ＋ Yahoo K線 ＋ Goodinfo 捷徑） */
+.card-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 9px;
+}
+.tool-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.77rem;
+  font-weight: 700;
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--text-soft);
+  text-decoration: none;
+  cursor: pointer;
+  font-family: inherit;
+}
+.tool-link.chart-toggle {
+  color: var(--jade);
+  border-color: rgba(77, 115, 103, 0.42);
+  background: rgba(77, 115, 103, 0.08);
+}
+.tool-link.chart-toggle.open {
+  background: var(--jade);
+  color: #fcfaf5;
+}
+
+/* ==============================================================================
+   私密試算表暗號門鎖、預算試算、除息月曆與新手手札
+   ============================================================================== */
 .vault-box {
   text-align: center;
   padding: 22px 16px;
@@ -326,12 +525,7 @@ ul.clue-list li { margin-bottom: 8px; font-size: 0.93rem; }
   border-radius: 14px;
   background: #f8f3e9;
 }
-.vault-input-wrap {
-  position: relative;
-  width: 100%;
-  max-width: 320px;
-  margin: 10px auto;
-}
+.vault-input-wrap { position: relative; width: 100%; max-width: 320px; margin: 10px auto; }
 .text-input {
   width: 100%;
   padding: 10px 42px 10px 12px;
@@ -391,12 +585,7 @@ ul.clue-list li { margin-bottom: 8px; font-size: 0.93rem; }
 }
 
 /* 全台股 1～12 月除息月份鈕 */
-.month-grid {
-  display: grid;
-  grid-template-columns: repeat(6, 1fr);
-  gap: 6px;
-  margin-bottom: 12px;
-}
+.month-grid { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; margin-bottom: 12px; }
 @media (max-width: 640px) { .month-grid { grid-template-columns: repeat(4, 1fr); } }
 .month-btn {
   padding: 7px 4px;
@@ -411,22 +600,11 @@ ul.clue-list li { margin-bottom: 8px; font-size: 0.93rem; }
   transition: all 0.16s;
 }
 .month-btn .m-cnt { display: block; font-size: 0.7rem; color: var(--muted); font-weight: 400; }
-.month-btn.active {
-  background: var(--jade);
-  color: #fcfaf5;
-  border-color: var(--jade);
-}
+.month-btn.active { background: var(--jade); color: #fcfaf5; border-color: var(--jade); }
 .month-btn.active .m-cnt { color: rgba(252, 250, 245, 0.85); }
 .month-btn.is-now { border-color: var(--terra); }
 
-.search-bar-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
-  align-items: center;
-  margin-bottom: 12px;
-}
-
+.search-bar-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 12px; }
 .filter-pills { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
 .pill-btn {
   padding: 6px 12px;
@@ -465,7 +643,9 @@ ul.clue-list li { margin-bottom: 8px; font-size: 0.93rem; }
   background: rgba(255, 255, 255, 0.45);
 }
 
-/* 底部固定導覽列 */
+/* ==============================================================================
+   底部固定 4 格導覽列（支援 iPhone 底部安全區）
+   ============================================================================== */
 nav.bottom-nav {
   position: fixed;
   left: 0;

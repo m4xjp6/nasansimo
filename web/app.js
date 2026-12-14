@@ -1,10 +1,62 @@
 // ==============================================================================
-// 全域狀態管理：存放公開市場資料與解鎖後的私人庫存狀態
+// Nāsaṅsimo 前端互動核心 (web/app.js)
 // ==============================================================================
+// 【模組總覽】
+//   1. 策略設定表 (STRATEGY_META) ：集中管理 5 種策略標籤、預設紅燈停損(-8%/-10%)與說明
+//   2. 共用介面小工具             ：三大法人籌碼膠囊、過熱防雷標籤、30 日迷你 SVG 走勢圖、外部查核鈕
+//   3. 分頁 1（大盤局勢）         ：守財箴言、大盤三色燈號、90 日走勢、美股＋VIX、台指期夜盤、14 天除息
+//   4. 分頁 2（推薦選股）         ：雙軌共鳴、恩如劍譜、大俠心法、今日買股配置（綠燈選項 A）
+//   5. 分頁 3（私房庫存）         ：暗號解鎖、5:3:2 配置條、三策略＋觀察追蹤＋損比紅燈、賣股計畫、除息月曆
+//   6. 分頁 4（新手教學）         ：搜尋與分類篩選手札卡片
+// ==============================================================================
+
 let DATA = null;
 let CORE_NO_SELL = new Set(["0050", "0056", "00878", "00919"]);
 let APPS_SCRIPT_BASE = "";
 
+// 【集中設定區】五種試算表 strategy 標籤規則（與後端 strategies.py 100% 同步）
+const STRATEGY_META = {
+  "穩健領息": {
+    label: "🛡️ 穩健領息",
+    badgeCls: "b-tag-div",
+    defaultStop: null,      // 核心不設機械停損
+    reviewLoss: -0.15,      // 達 -15% 提示重檢體質
+    ruleHint: "核心不賣｜-15% 重檢體質"
+  },
+  "價值拉回": {
+    label: "💎 價值拉回",
+    badgeCls: "b-tag-val",
+    defaultStop: -0.10,     // 預設 -10% 硬停損紅燈
+    reviewLoss: null,
+    ruleHint: "防線 -10% / 破 20 週線"
+  },
+  "強勢波段": {
+    label: "🚀 強勢波段",
+    badgeCls: "b-tag-swg",
+    defaultStop: -0.08,     // 預設 -8% 硬停損紅燈
+    reviewLoss: null,
+    ruleHint: "防線 -8% / 破 20 日月線"
+  },
+  "觀察追蹤": {
+    label: "👀 觀察追蹤",
+    badgeCls: "b-tag-obs",
+    defaultStop: null,      // 自選追蹤清單（均價欄可填目標買價）
+    reviewLoss: null,
+    ruleHint: "自選觀察｜到目標價或便宜區提醒"
+  },
+  "預計退場": {
+    label: "⏳ 預計退場",
+    badgeCls: "b-tag-ext",
+    defaultStop: -0.08,
+    reviewLoss: null,
+    ruleHint: "不加碼｜逢高或破月線分批出"
+  }
+};
+
+const VIX_HIGH_THRESHOLD = 20.0;
+const OVERHEAT_BIAS20_PCT = 15.0;
+
+// 私密庫存解鎖狀態
 const vaultState = {
   unlocked: false,
   loading: false,
@@ -16,14 +68,14 @@ const vaultState = {
 };
 
 let activeLessonCat = "全部";
-// 除息月曆目前頁籤："upcoming60"（未來 60 天）、"radar"（除息填息快打雷達）、或 "1"~"12" 月
-let activeCalTab = "upcoming60";
+let activeHoldFilter = "全部";
+let activeCalTab = "upcoming60"; // "upcoming60" | "radar" | "1"~"12"
 let calSearchKw = "";
 let calOnlyOwned = false;
 let calOnlyHighYield = false;
 let currentMotto = null;
 
-/* ==================== 數字與文字格式化工具 ==================== */
+/* ==================== 一、數字與通用防呆工具 ==================== */
 const fmtNum = (n, d = 2) =>
   n === null || n === undefined || isNaN(n)
     ? "-"
@@ -38,7 +90,125 @@ const fmtSign = (n, d = 2, suffix = "") => {
 };
 const fmtDivLabel = (v) => (v && Number(v) > 0 ? `${Number(v).toFixed(2)} 元` : "依投信／公司公告");
 
-/* ==================== 主分頁與子分頁切換 ==================== */
+// 停損比例容錯解析（支援試算表填 -0.08、-8、8 或 8%）
+function resolveStopPct(rawVal, defaultPct) {
+  if (rawVal === null || rawVal === undefined || isNaN(rawVal) || Number(rawVal) === 0) return defaultPct;
+  let n = Number(rawVal);
+  if (Math.abs(n) > 1) n = n / 100.0;
+  return -Math.abs(n);
+}
+
+/* ==================== 二、共用介面元件（法人籌碼／過熱警示／迷你圖／查核捷徑） ==================== */
+function renderChipsHtml(fLots, tLots, bias20Pct) {
+  const pills = [];
+  const f = Number(fLots || 0);
+  const t = Number(tLots || 0);
+  const b = Number(bias20Pct || 0);
+
+  if (f !== 0) {
+    pills.push(
+      `<span class="chip-pill ${f > 0 ? "chip-buy" : "chip-sell"}">外資 ${f > 0 ? "+" : ""}${fmtInt(f)}張</span>`
+    );
+  }
+  if (t !== 0) {
+    pills.push(
+      `<span class="chip-pill ${t > 0 ? "chip-buy" : "chip-sell"}">投信 ${t > 0 ? "+" : ""}${fmtInt(t)}張</span>`
+    );
+  }
+  if (b >= OVERHEAT_BIAS20_PCT) {
+    pills.push(
+      `<span class="chip-pill chip-hot">🔥 短線過熱（乖離 +${b.toFixed(1)}%）勿盲追</span>`
+    );
+  }
+  return pills.length ? `<div class="chip-row">${pills.join("")}</div>` : "";
+}
+
+function renderCardToolsHtml(stockId, panelKey) {
+  const sid = encodeURIComponent(stockId);
+  const hasMini = !!(DATA && DATA.mini_charts && DATA.mini_charts[stockId] && DATA.mini_charts[stockId].length >= 5);
+  const chartBtn = hasMini
+    ? `<button type="button" class="tool-link chart-toggle" onclick="toggleMiniChart('${stockId}','${panelKey}',this)">📉 30 日走勢</button>`
+    : "";
+  return `
+    <div class="card-tools">
+      ${chartBtn}
+      <a class="tool-link" href="https://tw.stock.yahoo.com/quote/${sid}" target="_blank" rel="noopener">📈 Yahoo K線</a>
+      <a class="tool-link" href="https://goodinfo.tw/tw/StockDetail.asp?STOCK_ID=${sid}" target="_blank" rel="noopener">🔍 Goodinfo</a>
+    </div>
+    ${hasMini ? `<div id="mc-${panelKey}" class="mini-chart-panel" style="display:none;"></div>` : ""}
+  `;
+}
+
+// 展開／收合推薦股 30 日輕量 SVG 走勢圖（收盤金線 ＋ 20 日月線紅虛線）
+function toggleMiniChart(stockId, panelKey, btn) {
+  const box = document.getElementById("mc-" + panelKey);
+  if (!box) return;
+  const opening = box.style.display === "none";
+  if (!opening) {
+    box.style.display = "none";
+    btn.classList.remove("open");
+    btn.textContent = "📉 30 日走勢";
+    return;
+  }
+  const pts = (DATA && DATA.mini_charts && DATA.mini_charts[stockId]) || [];
+  box.innerHTML = buildMiniSvg(pts);
+  box.style.display = "block";
+  btn.classList.add("open");
+  btn.textContent = "🔼 收合走勢";
+}
+
+function buildMiniSvg(pts) {
+  if (!pts.length) return `<div class="muted small-txt">暫無近期走勢</div>`;
+  const W = 520, H = 138, padL = 44, padR = 10, padT = 10, padB = 20;
+  const vals = [];
+  pts.forEach((p) => {
+    vals.push(p.c);
+    if (p.m !== null && p.m !== undefined) vals.push(p.m);
+  });
+  const minV = Math.min(...vals) * 0.985;
+  const maxV = Math.max(...vals) * 1.015;
+  const span = maxV - minV || 1;
+  const xOf = (i) => padL + (i / Math.max(pts.length - 1, 1)) * (W - padL - padR);
+  const yOf = (v) => padT + (1 - (v - minV) / span) * (H - padT - padB);
+
+  const lineOf = (key) => {
+    let d = "";
+    pts.forEach((p, i) => {
+      if (p[key] === null || p[key] === undefined) return;
+      d += (d ? " L " : "M ") + xOf(i).toFixed(1) + " " + yOf(p[key]).toFixed(1);
+    });
+    return d;
+  };
+  const closePath = lineOf("c");
+  const maPath = lineOf("m");
+  const areaPath = `${closePath} L ${xOf(pts.length - 1).toFixed(1)} ${(H - padB).toFixed(1)} L ${xOf(0).toFixed(1)} ${(H - padB).toFixed(1)} Z`;
+
+  let grid = "";
+  [minV, (minV + maxV) / 2, maxV].forEach((v) => {
+    const y = yOf(v);
+    grid += `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="rgba(124,115,102,0.18)" stroke-dasharray="3,3" />`;
+    grid += `<text x="${padL - 5}" y="${y + 4}" text-anchor="end" fill="#7c7366" font-size="10">${fmtNum(v, v >= 100 ? 0 : 1)}</text>`;
+  });
+  const xLabels = [0, Math.floor(pts.length / 2), pts.length - 1]
+    .map((idx) => pts[idx] ? `<text x="${xOf(idx)}" y="${H - 4}" text-anchor="middle" fill="#7c7366" font-size="10">${pts[idx].d}</text>` : "")
+    .join("");
+
+  return `
+    <div class="chart-legend">
+      <span><i class="dot" style="background:#9c7b42;"></i>近 30 日收盤</span>
+      <span><i class="dot" style="background:#b85a4f;"></i>20 日月線</span>
+    </div>
+    <svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block;">
+      ${grid}
+      <path d="${areaPath}" fill="rgba(156,123,66,0.14)" />
+      ${maPath ? `<path d="${maPath}" fill="none" stroke="#b85a4f" stroke-width="1.6" stroke-dasharray="4,3" />` : ""}
+      <path d="${closePath}" fill="none" stroke="#9c7b42" stroke-width="2.2" />
+      ${xLabels}
+    </svg>
+  `;
+}
+
+/* ==================== 三、主分頁與子分頁切換 ==================== */
 function goTab(tabId, subId) {
   document.querySelectorAll(".tab-panel").forEach((el) => el.classList.remove("active"));
   document.getElementById(tabId).classList.add("active");
@@ -59,7 +229,7 @@ function switchSub(tabId, subId) {
   if (target) target.classList.add("active");
 }
 
-/* ==================== 啟動：載入公開 data.json ==================== */
+/* ==================== 四、啟動：載入公開 data.json ==================== */
 async function initApp() {
   try {
     const resp = await fetch("./data.json?t=" + Date.now());
@@ -84,7 +254,7 @@ async function initApp() {
   }
 }
 
-/* ==================== 今日守財箴言（自動輪播＋隨時抽籤） ==================== */
+/* ==================== 五、分頁 1：大盤走勢、美股＋VIX、台指期夜盤、14 天除息 ==================== */
 function renderMotto() {
   const box = document.getElementById("daily-motto-box");
   if (!box) return;
@@ -114,7 +284,6 @@ function drawAnotherMotto() {
   renderMotto();
 }
 
-/* ==================== 分頁 1：大盤走勢、美股連動、近 14 天除息快報 ==================== */
 function renderTab1() {
   const m = DATA.market_status;
   document.getElementById("header-date").textContent = "資料日 " + DATA.market_date;
@@ -139,15 +308,29 @@ function renderTab1() {
 
   renderTaiexChart(m.history || []);
 
-  document.getElementById("us-market-grid").innerHTML = (DATA.us_markets || []).map((u) => `
-    <div class="mini-box">
-      <div class="mini-label">${u.label}</div>
-      <div class="mini-val">${u.ok ? fmtNum(u.close, 2) : "暫無"}</div>
-      <div class="mini-sub ${u.ok ? signCls(u.change_pct) : "muted"}">
-        ${u.ok ? fmtSign(u.change_pct, 2, "%") + "（" + u.date + "）" : "休市或連線逾時"}
+  // 美股五大指標 ＋ VIX 恐慌指數（VIX >= 20 自動換琥珀警戒底色）
+  document.getElementById("us-market-grid").innerHTML = (DATA.us_markets || []).map((u) => {
+    const isVix = u.key === "VIX";
+    const vixHigh = isVix && u.ok && Number(u.close) >= VIX_HIGH_THRESHOLD;
+    const subHtml = !u.ok
+      ? `<div class="mini-sub muted">休市或連線逾時</div>`
+      : isVix
+        ? `<div class="mini-sub ${vixHigh ? "txt-amber" : "txt-buy"}">
+             ${Number(u.close) >= 30 ? "🚨 極度恐慌" : vixHigh ? "⚠️ 波動放大（≥20）" : "🟢 情緒平穩（<20）"}（${u.date}）
+           </div>`
+        : `<div class="mini-sub ${signCls(u.change_pct)}">${fmtSign(u.change_pct, 2, "%")}（${u.date}）</div>`;
+
+    return `
+      <div class="mini-box ${vixHigh ? "vix-warn" : ""}">
+        <div class="mini-label">${u.label}</div>
+        <div class="mini-val">${u.ok ? fmtNum(u.close, 2) : "暫無"}</div>
+        ${subHtml}
       </div>
-    </div>
-  `).join("");
+    `;
+  }).join("");
+
+  // 台指期夜盤卡（含防呆與玩股網／期交所直達查核）
+  renderTaifexNight();
 
   const nav = DATA.narrative;
   document.getElementById("market-bullets").innerHTML = (nav.bullets || []).map((b) => `<li>${b}</li>`).join("");
@@ -161,6 +344,33 @@ function renderTab1() {
   `;
 
   renderExDiv14d();
+}
+
+function renderTaifexNight() {
+  const box = document.getElementById("taifex-night-box");
+  if (!box) return;
+  const n = DATA.taifex_night || {};
+  const wantgoo = n.check_url || "https://www.wantgoo.com/futures/wtx&";
+  const taifex = n.taifex_url || "https://mis.taifex.com.tw/futures/AfterHoursSession/EquityIndices/FuturesDomestic/";
+
+  const leftHtml = n.ok
+    ? `<div>
+         <strong>🌙 台指期夜盤（${n.contract || "近月"} ${n.date || ""}）</strong>：
+         <span class="${signCls(n.change)}" style="font-weight:700;">
+           ${fmtInt(n.close)} 點（${fmtSign(n.change, 0)} / ${fmtSign(n.change_pct, 2, "%")}）
+         </span>
+       </div>`
+    : `<div class="muted">🌙 <strong>台指期夜盤</strong>：期交所盤前尚未回傳最新夜盤，可點右側 1 秒查紅黑。</div>`;
+
+  box.innerHTML = `
+    <div class="night-bar">
+      ${leftHtml}
+      <div class="night-links">
+        <a class="tool-link" href="${wantgoo}" target="_blank" rel="noopener">⚡ 玩股網夜盤</a>
+        <a class="tool-link" href="${taifex}" target="_blank" rel="noopener">🏛️ 期交所</a>
+      </div>
+    </div>
+  `;
 }
 
 function renderTaiexChart(hist) {
@@ -191,9 +401,7 @@ function renderTaiexChart(hist) {
     return d;
   };
   const closePath = pathOf("c");
-  const areaPath =
-    closePath +
-    ` L ${xOf(hist.length - 1).toFixed(1)} ${(H - padB).toFixed(1)} L ${xOf(0).toFixed(1)} ${(H - padB).toFixed(1)} Z`;
+  const areaPath = `${closePath} L ${xOf(hist.length - 1).toFixed(1)} ${(H - padB).toFixed(1)} L ${xOf(0).toFixed(1)} ${(H - padB).toFixed(1)} Z`;
 
   let gridHtml = "";
   for (let i = 0; i <= 3; i++) {
@@ -202,12 +410,9 @@ function renderTaiexChart(hist) {
     gridHtml += `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="rgba(124,115,102,0.18)" stroke-dasharray="3,4" />`;
     gridHtml += `<text x="${padL - 6}" y="${y + 4}" text-anchor="end" fill="#7c7366" font-size="11">${Math.round(v).toLocaleString()}</text>`;
   }
-  const idxs = [0, Math.floor(hist.length / 2), hist.length - 1];
-  let xLabels = "";
-  idxs.forEach((idx) => {
-    const p = hist[idx];
-    if (p) xLabels += `<text x="${xOf(idx)}" y="${H - 6}" text-anchor="middle" fill="#7c7366" font-size="11">${p.d.slice(5)}</text>`;
-  });
+  const xLabels = [0, Math.floor(hist.length / 2), hist.length - 1]
+    .map((idx) => hist[idx] ? `<text x="${xOf(idx)}" y="${H - 6}" text-anchor="middle" fill="#7c7366" font-size="11">${hist[idx].d.slice(5)}</text>` : "")
+    .join("");
 
   box.innerHTML = `
     <svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block;">
@@ -229,7 +434,7 @@ function renderTaiexChart(hist) {
 
 function renderExDiv14d() {
   const box = document.getElementById("exdiv-14d-list");
-  const ownedSet = new Set((vaultState.rows || []).map((r) => r.stock_id));
+  const ownedSet = new Set((vaultState.rows || []).filter((r) => r.strategy !== "觀察追蹤").map((r) => r.stock_id));
   const watchIds = new Set(Object.keys(DATA.dividend_meta_map || {}));
   const list = (DATA.upcoming_exdiv || []).filter((x) => x.days_left >= 0 && x.days_left <= 14);
 
@@ -268,77 +473,105 @@ function renderExDiv14d() {
   }).join("");
 }
 
-/* ==================== 分頁 2：雙軌共鳴、恩如劍譜、大俠心法 ==================== */
+/* ==================== 六、分頁 2：雙軌共鳴、恩如劍譜、大俠心法 ==================== */
 function renderTab2Public() {
   const isGreen = DATA.market_status.light_code === "green";
   const greenBanner = isGreen
-    ? `<div class="notice-green">🟢 今日大盤亮綠燈：本區波段候選僅供加入自選追蹤觀察，依選項 A 紀律暫停追買波段股。</div>`
+    ? `<div class="notice-green">🟢 今日大盤亮綠燈：本區波段候選僅供加入「觀察追蹤」，依選項 A 紀律暫停追買波段股。</div>`
     : "";
   document.getElementById("dual-market-notice").innerHTML = greenBanner;
   document.getElementById("lin-market-notice").innerHTML = greenBanner;
 
   const ownedMap = {};
   (vaultState.rows || []).forEach((r) => { ownedMap[r.stock_id] = r.strategy; });
-  const ownedBadge = (sid) =>
-    ownedMap[sid] ? `<span class="badge b-core">📦 你已持有（${ownedMap[sid]}）</span>` : "";
+  const ownedBadge = (sid) => {
+    if (!ownedMap[sid]) return "";
+    const meta = STRATEGY_META[ownedMap[sid]];
+    const txt = ownedMap[sid] === "觀察追蹤" ? "👀 已在觀察清單" : `📦 你已持有（${meta ? meta.label : ownedMap[sid]}）`;
+    return `<span class="badge b-core">${txt}</span>`;
+  };
 
+  const snap = DATA.market_snapshot || {};
+  const calcBias = (x) =>
+    x.bias20_pct !== undefined ? x.bias20_pct : (x.ma20 > 0 ? ((x.close - x.ma20) / x.ma20) * 100 : 0);
+
+  // 1. 雙軌共鳴
   const dual = DATA.dual_list || [];
   document.getElementById("dual-list").innerHTML = !dual.length
     ? `<div class="empty-state">🌫️ 今日盤面尚未出現「趨勢強＋高息便宜」同時成立的雙軌標的，可分別參考恩如劍譜或大俠心法。</div>`
-    : dual.map((x) => `
-      <div class="stock-card">
-        <div class="stock-head">
-          <div>
-            <div class="stock-name">${x.stock_id} ${x.name}</div>
-            <span class="badge b-core">${x.match_level}</span>
-            <span class="badge b-buy">殖利率 ${x.est_yield_pct.toFixed(2)}%</span>
-            ${ownedBadge(x.stock_id)}
+    : dual.map((x, idx) => {
+      const s = snap[x.stock_id] || {};
+      const f = x.f !== undefined ? x.f : s.f;
+      const t = x.t !== undefined ? x.t : s.t;
+      return `
+        <div class="stock-card">
+          <div class="stock-head">
+            <div>
+              <div class="stock-name">${x.stock_id} ${x.name}</div>
+              <span class="badge b-core">${x.match_level}</span>
+              <span class="badge b-buy">殖利率 ${x.est_yield_pct.toFixed(2)}%</span>
+              ${ownedBadge(x.stock_id)}
+            </div>
+            <div class="stock-price">
+              <div style="font-size:1.05rem;">${fmtNum(x.close, 2)}</div>
+              <div class="${signCls(x.chg_pct)}" style="font-size:0.82rem;">${fmtSign(x.chg_pct, 2, "%")}</div>
+            </div>
           </div>
-          <div class="stock-price">
-            <div style="font-size:1.05rem;">${fmtNum(x.close, 2)}</div>
-            <div class="${signCls(x.chg_pct)}" style="font-size:0.82rem;">${fmtSign(x.chg_pct, 2, "%")}</div>
+          ${renderChipsHtml(f, t, calcBias(x))}
+          <div class="kv-row">
+            <span>20 日線：${fmtNum(x.ma20, 2)}</span>
+            <span>20 週線：${fmtNum(x.wma20, 2)}</span>
+            <span>來源：${x.yield_source || "官方殖利率"}</span>
           </div>
+          <div class="reason-text">${x.dual_reason}</div>
+          ${renderCardToolsHtml(x.stock_id, "dual-" + idx)}
         </div>
-        <div class="kv-row">
-          <span>20 日線：${fmtNum(x.ma20, 2)}</span>
-          <span>20 週線：${fmtNum(x.wma20, 2)}</span>
-          <span>資料來源：${x.yield_source || "官方殖利率"}</span>
-        </div>
-        <div class="reason-text">${x.dual_reason}</div>
-      </div>
-    `).join("");
+      `;
+    }).join("");
 
+  // 2. 恩如劍譜
   const lin = DATA.lin_list || [];
   document.getElementById("lin-list").innerHTML = !lin.length
     ? `<div class="empty-state">今日全台股無同時滿足「站上翻揚 20 週線＋突破 20 日高＋爆量 1.5 倍」的波段標的。</div>`
-    : lin.map((x) => `
-      <div class="stock-card">
-        <div class="stock-head">
-          <div>
-            <div class="stock-name">${x.stock_id} ${x.name}</div>
-            <span class="badge b-buy">量比 ${fmtNum(x.vol_ratio, 2)}x</span>
-            <span class="badge b-core">突破 20 日高</span>
-            ${ownedBadge(x.stock_id)}
+    : lin.map((x, idx) => {
+      const s = snap[x.stock_id] || {};
+      const f = x.f !== undefined ? x.f : s.f;
+      const t = x.t !== undefined ? x.t : s.t;
+      return `
+        <div class="stock-card">
+          <div class="stock-head">
+            <div>
+              <div class="stock-name">${x.stock_id} ${x.name}</div>
+              <span class="badge b-buy">量比 ${fmtNum(x.vol_ratio, 2)}x</span>
+              <span class="badge b-core">突破 20 日高</span>
+              ${ownedBadge(x.stock_id)}
+            </div>
+            <div class="stock-price">
+              <div style="font-size:1.05rem;">${fmtNum(x.close, 2)}</div>
+              <div class="${signCls(x.chg_pct)}" style="font-size:0.82rem;">${fmtSign(x.chg_pct, 2, "%")}</div>
+            </div>
           </div>
-          <div class="stock-price">
-            <div style="font-size:1.05rem;">${fmtNum(x.close, 2)}</div>
-            <div class="${signCls(x.chg_pct)}" style="font-size:0.82rem;">${fmtSign(x.chg_pct, 2, "%")}</div>
+          ${renderChipsHtml(f, t, calcBias(x))}
+          <div class="kv-row">
+            <span>20 日線：${fmtNum(x.ma20, 2)}</span>
+            <span>20 週線：${fmtNum(x.wma20, 2)}（翻揚）</span>
+            <span>近 20 日前高：${fmtNum(x.high20, 2)}</span>
           </div>
+          <div class="reason-text">${x.reason}</div>
+          ${renderCardToolsHtml(x.stock_id, "lin-" + idx)}
         </div>
-        <div class="kv-row">
-          <span>20 日線：${fmtNum(x.ma20, 2)}</span>
-          <span>20 週線：${fmtNum(x.wma20, 2)}（翻揚）</span>
-          <span>近 20 日前高：${fmtNum(x.high20, 2)}</span>
-        </div>
-        <div class="reason-text">${x.reason}</div>
-      </div>
-    `).join("");
+      `;
+    }).join("");
 
+  // 3. 大俠心法
   const dax = DATA.daxia_list || [];
   document.getElementById("daxia-list").innerHTML = !dax.length
     ? `<div class="empty-state">今日無符合大俠高息便宜條件之標的。</div>`
-    : dax.map((x) => {
+    : dax.map((x, idx) => {
       const zCls = x.zone.includes("便宜") ? "b-buy" : x.zone.includes("合理") ? "b-core" : "b-watch";
+      const s = snap[x.stock_id] || {};
+      const f = x.f !== undefined ? x.f : s.f;
+      const t = x.t !== undefined ? x.t : s.t;
       return `
         <div class="stock-card">
           <div class="stock-head">
@@ -353,18 +586,20 @@ function renderTab2Public() {
               <div class="gold" style="font-size:0.84rem;">殖利率 ${x.est_yield_pct.toFixed(2)}%</div>
             </div>
           </div>
+          ${renderChipsHtml(f, t, calcBias(x))}
           <div class="kv-row">
             <span>來源：${x.yield_source || "官方表"}</span>
             ${x.pe > 0 ? `<span>本益比：${fmtNum(x.pe, 1)} 倍</span>` : ""}
             ${x.pay_months ? `<span>常見配息月：${x.pay_months.replace(/;/g, "、")} 月</span>` : ""}
           </div>
           <div class="reason-text">${x.reason}</div>
+          ${renderCardToolsHtml(x.stock_id, "dax-" + idx)}
         </div>
       `;
     }).join("");
 }
 
-/* ==================== 私密層：Google Apps Script 暗號解鎖 ==================== */
+/* ==================== 七、私密層：Apps Script 暗號解鎖與資料正規化 ==================== */
 function renderVaultLockUI(targetLabel) {
   return `
     <form class="vault-box" onsubmit="unlockVaultFromForm(event)" autocomplete="off">
@@ -457,6 +692,7 @@ function lockVault() {
   vaultState.rows = [];
   vaultState.evaluated = [];
   vaultState.error = "";
+  activeHoldFilter = "全部";
   renderExDiv14d();
   renderTab2Public();
   renderPrivateViews();
@@ -471,6 +707,7 @@ function refreshVault() {
   }
 }
 
+// 將試算表 strategy 欄統一轉為 5 種標準標籤（完全向下相容舊寫法）
 function normalizeRow(r) {
   let sid = String(r.stock_id || "").trim();
   if (/^\d{2,3}$/.test(sid)) sid = sid.padStart(4, "0");
@@ -479,13 +716,15 @@ function normalizeRow(r) {
     const n = Number(String(v).replace(/,/g, "").replace(/%/g, "").trim());
     return isNaN(n) ? null : n;
   };
-  const rawStrategy = String(r.strategy || "").trim();
-  let strategy = "一般持股";
-  if (rawStrategy === "核心不賣" || rawStrategy === "核心存股" || CORE_NO_SELL.has(sid)) {
-    strategy = "核心不賣";
-  } else if (rawStrategy === "預計退場" || rawStrategy === "慢慢賣") {
-    strategy = "預計退場";
-  }
+
+  const raw = String(r.strategy || "").trim();
+  let strategy = CORE_NO_SELL.has(sid) ? "穩健領息" : "強勢波段";
+  if (["預計退場", "慢慢賣", "退場"].includes(raw)) strategy = "預計退場";
+  else if (["觀察追蹤", "觀察中", "自選", "觀察", "自選觀察"].includes(raw)) strategy = "觀察追蹤";
+  else if (["穩健領息", "領息", "核心不賣", "核心存股", "核心", "存股"].includes(raw)) strategy = "穩健領息";
+  else if (["價值拉回", "拉回", "價值", "價值型"].includes(raw)) strategy = "價值拉回";
+  else if (["強勢波段", "波段", "波段型"].includes(raw)) strategy = "強勢波段";
+
   return {
     stock_id: sid,
     name: String(r.name || "").trim(),
@@ -498,7 +737,7 @@ function normalizeRow(r) {
   };
 }
 
-/* ==================== 前端即時雙視角庫存評估 ==================== */
+/* ==================== 八、前端即時庫存診斷（三策略＋觀察追蹤＋紅燈停損＋法人） ==================== */
 function evaluatePortfolioJS(rows) {
   const snap = DATA.market_snapshot || {};
   const divMeta = DATA.dividend_meta_map || {};
@@ -509,16 +748,22 @@ function evaluatePortfolioJS(rows) {
 
     const close = s ? s.c : r.avg_cost;
     const openP = s ? s.o : close;
+    const ma5 = s && s.m5 ? s.m5 : close;
     const ma20 = s ? s.m20 : close;
     const wma20 = s ? s.w20 : close;
     const high20 = s ? s.h20 : close;
     const chgPct = s ? s.chg : 0;
+    const fLots = s && s.f ? s.f : 0;
+    const tLots = s && s.t ? s.t : 0;
     const name = r.name || (s ? s.n : r.stock_id);
 
-    const marketVal = close * r.shares;
-    const costVal = r.avg_cost * r.shares;
+    const isObserve = r.strategy === "觀察追蹤";
+    const isCore = r.strategy === "穩健領息";
+    const marketVal = isObserve ? 0 : close * r.shares;
+    const costVal = isObserve ? 0 : r.avg_cost * r.shares;
     const pnlAmt = marketVal - costVal;
     const pnlPct = costVal > 0 ? pnlAmt / costVal : 0;
+    const bias20Pct = ma20 > 0 ? ((close - ma20) / ma20) * 100 : 0;
 
     const estDiv = dm ? dm.est_dividend : 0;
     let estYield = 0;
@@ -526,142 +771,275 @@ function evaluatePortfolioJS(rows) {
     else if (s && s.y > 0) estYield = s.y / 100.0;
 
     const isBlackK = close < openP;
-    const isCore = r.strategy === "核心不賣" || CORE_NO_SELL.has(r.stock_id);
+    const stratMeta = STRATEGY_META[r.strategy] || STRATEGY_META["強勢波段"];
+    const stopLimit = (isCore || isObserve) ? null : resolveStopPct(r.custom_stop_pct, stratMeta.defaultStop);
+    const stopLimitLabel = stopLimit !== null ? `${(stopLimit * 100).toFixed(0)}%` : "不設機械停損";
+    const hitLossStop = costVal > 0 && stopLimit !== null && pnlPct <= stopLimit;
 
-    let groupRank = 3;
+    const buyTh = r.target_yield_buy && r.target_yield_buy > 0 ? r.target_yield_buy : 0.055;
+    const sellTh = r.target_yield_sell && r.target_yield_sell > 0 ? r.target_yield_sell : 0.035;
+
+    let groupRank = 3; // 1: 賣出/紅燈, 2: 可買/到價, 3: 續抱/觀察
     let groupLabel = "👀 需觀察";
     let badgeCls = "b-watch";
+    let guardCls = "guard-safe";
+    let guardText = "🟢 狀態健康，守穩防線續抱";
+    let guardRule = stratMeta.ruleHint;
+    let isRedAlert = false;
     let sellPct = 0;
     let enruNote = "";
     let daxiaNote = "";
     let actionReason = "";
 
-    if (r.strategy === "預計退場") {
-      enruNote = close < ma20
-        ? `跌破 20 日線（${fmtNum(ma20, 2)}），轉弱可分批出`
-        : high20 > 0 && close >= high20 * 0.99
-          ? `逼近近 20 日高點（${fmtNum(high20, 2)}），可逢高分批`
-          : `位於月線（${fmtNum(ma20, 2)}）與近高間整理`;
-      daxiaNote = "已標記為預計退場，不再加碼買進。";
-      if (close < ma20 || (high20 > 0 && close >= high20 * 0.99)) {
-        groupRank = 1;
-        groupLabel = close < ma20 ? "🚨 預計退場（破月線減碼）" : "🚨 預計退場（逢高分批）";
-        badgeCls = "b-sell";
-        sellPct = 25;
-        actionReason = "建議趁機分批賣出 20%～30%，配合領息節奏優雅退場。";
+    // --- 類型 1：👀 觀察追蹤（自選清單：avg_cost 作為目標買價） ---
+    if (isObserve) {
+      const targetP = r.avg_cost > 0 ? r.avg_cost : null;
+      const hitPrice = targetP !== null && close <= targetP;
+      const hitYield = estYield >= buyTh;
+      guardRule = targetP ? `目標買價 ${fmtNum(targetP, 2)} / 殖利率 ≥ ${(buyTh * 100).toFixed(1)}%` : stratMeta.ruleHint;
+
+      enruNote = close > ma20
+        ? `目前站穩 20 日月線（${fmtNum(ma20, 2)}），趨勢偏多。`
+        : `目前位於 20 日月線（${fmtNum(ma20, 2)}）下方整理，留意止跌訊號。`;
+      daxiaNote = estYield > 0
+        ? `目前殖利率 ${(estYield * 100).toFixed(2)}%（便宜門檻 ${(buyTh * 100).toFixed(1)}%）。`
+        : "暫無官方殖利率資料，以目標價與均線位置判斷進場。";
+
+      if (hitPrice) {
+        groupRank = 2;
+        groupLabel = "💎 觀察到價（可評估切入）";
+        badgeCls = "b-buy";
+        guardCls = "guard-safe";
+        guardText = `🎯 現價 ${fmtNum(close, 2)} 已達目標買價 ${fmtNum(targetP, 2)}！`;
+        actionReason = "已落入你設定的目標買價，確認大盤燈號與 5：3：2 預算後，可規劃零股分批切入。";
+      } else if (hitYield) {
+        groupRank = 2;
+        groupLabel = "💎 觀察便宜區（高息達標）";
+        badgeCls = "b-buy";
+        guardCls = "guard-safe";
+        guardText = `💎 殖利率 ${(estYield * 100).toFixed(2)}% 落入便宜區`;
+        actionReason = "殖利率已達便宜門檻，可評估以穩健領息或價值拉回策略分批佈局。";
       } else {
         groupRank = 3;
-        groupLabel = "👀 預計退場（續等賣點）";
+        groupLabel = "👀 觀察追蹤（續等好價）";
         badgeCls = "b-watch";
+        guardCls = "guard-safe";
+        guardText = targetP
+          ? `⏳ 距離目標買價 ${fmtNum(targetP, 2)} 還有 ${(((close - targetP) / targetP) * 100).toFixed(1)}%`
+          : "👀 持續追蹤均線與籌碼變化";
+        actionReason = "尚未到理想目標價或便宜區，耐心等待、絕不手癢追高。";
+      }
+    }
+
+    // --- 類型 2：⏳ 預計退場 ---
+    else if (r.strategy === "預計退場") {
+      enruNote = hitLossStop
+        ? `帳面 ${fmtSign(pnlPct * 100, 1, "%")} 已達停損線（${stopLimitLabel}），建議加速出清。`
+        : close < ma20
+          ? `跌破 20 日月線（${fmtNum(ma20, 2)}），轉弱可分批出。`
+          : high20 > 0 && close >= high20 * 0.99
+            ? `逼近近 20 日高點（${fmtNum(high20, 2)}），可逢高分批。`
+            : `位於月線（${fmtNum(ma20, 2)}）與近高間整理。`;
+      daxiaNote = "已標記為預計退場，不再加碼買進。";
+
+      if (hitLossStop) {
+        groupRank = 1; isRedAlert = true; sellPct = 50;
+        groupLabel = `🔴 預計退場（達 ${stopLimitLabel} 紅燈）`;
+        badgeCls = "b-sell"; guardCls = "guard-red";
+        guardText = `🔴 虧損 ${fmtSign(pnlPct * 100, 1, "%")} 超過 ${stopLimitLabel} 防線，逢反彈優先出清`;
+        actionReason = "虧損已超過設定防線，切忌攤平，建議逢反彈分批或一次出清收回資金。";
+      } else if (close < ma20 || (high20 > 0 && close >= high20 * 0.99)) {
+        groupRank = 1; sellPct = 30;
+        groupLabel = close < ma20 ? "🚨 預計退場（破月線減碼）" : "🚨 預計退場（逢高分批）";
+        badgeCls = "b-sell"; guardCls = "guard-amber";
+        guardText = close < ma20 ? "🟡 跌破 20 日線，啟動分批退場" : "🟡 觸及近 20 日高點，逢高分批落袋";
+        actionReason = "建議趁機分批賣出 25%～30%，配合節奏優雅退場。";
+      } else {
+        groupLabel = "👀 預計退場（續等賣點）";
+        guardText = "⏳ 尚未觸發破線或高點，續等分批賣點";
         actionReason = "尚未碰到高點或破月線，先抱著等更好的分批賣點。";
       }
-    } else if (isCore) {
-      const buyTh = r.target_yield_buy && r.target_yield_buy > 0 ? r.target_yield_buy : 0.055;
+    }
+
+    // --- 類型 3：🛡️ 穩健領息（核心不賣｜不設機械停損｜達 -15% 重檢體質） ---
+    else if (isCore) {
       const hit0050 = r.stock_id === "0050" && close < ma20;
       const hitYield = r.stock_id !== "0050" && estYield >= buyTh;
-      enruNote = "核心底倉已開啟不賣保護，不因短線破線賣出。";
+      const needCheckup = costVal > 0 && pnlPct <= -0.15;
+
+      enruNote = needCheckup
+        ? `核心底倉不設機械停損；帳面 ${fmtSign(pnlPct * 100, 1, "%")} 達 -15%，請重檢營收與配息體質（勿盲砍低點）。`
+        : "穩健領息核心已開啟不賣保護，不因短線破線洗出場。";
       daxiaNote = hit0050
         ? `股價拉回至 20 日線（${fmtNum(ma20, 2)}）下方，進入分批承接區。`
         : estYield > 0
           ? `目前推估殖利率 ${(estYield * 100).toFixed(2)}%（便宜門檻 ${(buyTh * 100).toFixed(1)}%）。`
-          : "長期核心底倉追蹤。";
+          : "長期穩健領息底倉追蹤。";
 
-      if (hit0050 || hitYield) {
-        groupRank = 2;
-        groupLabel = "💎 核心不賣（便宜可買）";
-        badgeCls = "b-buy";
+      if (needCheckup) {
+        groupRank = (hit0050 || hitYield) ? 2 : 3;
+        groupLabel = (hit0050 || hitYield) ? "💎 穩健領息（便宜｜-15% 重檢）" : "🔍 穩健領息（-15% 體質重檢）";
+        badgeCls = (hit0050 || hitYield) ? "b-buy" : "b-amber";
+        guardCls = "guard-amber";
+        guardText = `🔍 帳面 ${fmtSign(pnlPct * 100, 1, "%")} 達 -15%｜請確認體質無虞，不機械停損`;
+        actionReason = "穩健領息標的不用個股 -8% 砍低點；確認配息體質無虞後可放著領息或低檔分批累積。";
+      } else if (hit0050 || hitYield) {
+        groupRank = 2; badgeCls = "b-buy";
+        groupLabel = "💎 穩健領息（便宜可買）";
+        guardText = hit0050 ? "💎 回測月線下方，進入分批承接區" : `💎 殖利率 ${(estYield * 100).toFixed(2)}% 落入便宜區`;
         actionReason = hit0050
           ? "0050 回測 20 日均線下方，適合依閒錢預算分批買進。"
           : `殖利率達 ${(estYield * 100).toFixed(2)}% 落入便宜區` + (isBlackK ? "且昨日收黑 K，適合逢低分批加碼。" : "，可列為今日分批買進候選。");
       } else {
-        groupRank = 3;
-        groupLabel = "🛡️ 核心不賣（安心續抱）";
+        groupLabel = "🛡️ 穩健領息（安心續抱）";
         badgeCls = "b-core";
+        guardCls = pnlPct >= 0.15 ? "guard-profit" : "guard-safe";
+        guardText = pnlPct >= 0.15
+          ? `✨ 核心獲利 ${fmtSign(pnlPct * 100, 1, "%")}，安心續抱領息`
+          : "🛡️ 核心底座安心續抱，持續累積股息";
         actionReason = "尚未跌入便宜打折區，安心續抱累積股息即可。";
       }
-    } else {
-      const hitStop = r.custom_stop_pct !== null && pnlPct <= r.custom_stop_pct;
-      let enruState = "hold";
-      if (hitStop) {
-        enruState = "sell_all";
-        enruNote = `帳面 ${fmtSign(pnlPct * 100, 1, "%")} 觸及自訂停損線，紀律建議出場 100%。`;
+    }
+
+    // --- 類型 4：💎 價值拉回（預設 -10% 紅燈｜破月線先緩衝｜破 20 週線出場） ---
+    else if (r.strategy === "價值拉回") {
+      guardRule = `停損 ${stopLimitLabel} / 20 週線 ${fmtNum(wma20, 2)}`;
+      const daxiaBuy = estYield >= buyTh;
+      const daxiaSell = estYield > 0 && estYield <= sellTh;
+      daxiaNote = estYield <= 0
+        ? "暫無官方殖利率資料，以均線與 -10% 損比防線為主。"
+        : daxiaBuy
+          ? `殖利率 ${(estYield * 100).toFixed(2)}% 落入便宜區（≥ ${(buyTh * 100).toFixed(1)}%），具高息下檔保護。`
+          : daxiaSell
+            ? `殖利率僅 ${(estYield * 100).toFixed(2)}% 偏貴（≤ ${(sellTh * 100).toFixed(1)}%），有價差可調節 30%。`
+            : `殖利率 ${(estYield * 100).toFixed(2)}% 屬合理區，續抱觀察即可。`;
+
+      if (hitLossStop) {
+        groupRank = 1; isRedAlert = true; badgeCls = "b-sell"; guardCls = "guard-red";
+        sellPct = daxiaBuy ? 50 : 100;
+        groupLabel = daxiaBuy ? `🔴 損比紅燈（達 ${stopLimitLabel}｜息收便宜）` : `🔴 紅燈停損（達 ${stopLimitLabel} 防線）`;
+        enruNote = `帳面 ${fmtSign(pnlPct * 100, 1, "%")} 觸及價值拉回 ${stopLimitLabel} 硬停損紅燈！`;
+        guardText = `🔴 損比紅燈！帳面 ${fmtSign(pnlPct * 100, 1, "%")} 達 ${stopLimitLabel} 上限`;
+        actionReason = daxiaBuy
+          ? `已觸及 ${stopLimitLabel} 紅燈，切忌越跌越攤平；雖具高息保護，仍建議減碼 50%～100%。`
+          : `價值拉回標的已達 ${stopLimitLabel} 虧損上限，代表原低接假設失效，建議紀律停損收回資金。`;
       } else if (wma20 > 0 && close < wma20) {
-        enruState = "sell_all";
-        enruNote = `跌破 20 週生命線（${fmtNum(wma20, 2)}），趨勢偏空，建議賣出 100%。`;
+        groupRank = 1; isRedAlert = true; badgeCls = "b-sell"; guardCls = "guard-red";
+        sellPct = daxiaBuy ? 50 : 100;
+        groupLabel = daxiaBuy ? "⚠️ 兩派分歧（破週線／息收便宜）" : "🔴 可賣出（破 20 週生命線）";
+        enruNote = `跌破 20 週長期生命線（${fmtNum(wma20, 2)}），中期趨勢翻空。`;
+        guardText = `🔴 跌破 20 週生命線（${fmtNum(wma20, 2)}），建議紀律出場`;
+        actionReason = daxiaBuy
+          ? "跌破長期生命線但殖利率偏高：建議至少減碼 50% 控管風險，勿繼續攤平。"
+          : "跌破長期 20 週線且無高息保護，建議賣出 100% 撤退。";
       } else if (ma20 > 0 && close < ma20) {
-        enruState = "sell_part";
-        enruNote = `跌破 20 日月線（${fmtNum(ma20, 2)}）但仍守 20 週線，建議先減碼 30%。`;
+        if (pnlPct >= 0.15) {
+          groupRank = 1; sellPct = 50; badgeCls = "b-sell"; guardCls = "guard-amber";
+          groupLabel = "🚨 移動停利（獲利中破月線）";
+          enruNote = `帳面仍賺 ${fmtSign(pnlPct * 100, 1, "%")}，但收盤跌破 20 日月線（${fmtNum(ma20, 2)}），建議先落袋 50%。`;
+          guardText = `🟡 獲利 ${fmtSign(pnlPct * 100, 1, "%")} 但破月線，先停利一半`;
+          actionReason = "戰果豐厚但短線破月線，建議先分批停利 50% 鎖住利潤，剩餘守 20 週線。";
+        } else {
+          badgeCls = "b-amber"; guardCls = "guard-amber";
+          groupLabel = "🟡 拉回緩衝觀察（破月線守週線）";
+          enruNote = `跌破 20 日線（${fmtNum(ma20, 2)}），但仍守 20 週線（${fmtNum(wma20, 2)}）且未達 ${stopLimitLabel}。`;
+          guardText = `🟡 破月線緩衝觀察（破週線或達 ${stopLimitLabel} 即撤）`;
+          actionReason = `價值拉回給予緩衝空間：暫不攤平，若後續破 20 週線或達 ${stopLimitLabel} 立刻執行停損。`;
+        }
+      } else if (daxiaSell) {
+        groupRank = 1; sellPct = 30; badgeCls = "b-sell"; guardCls = "guard-profit";
+        groupLabel = "🚨 獲利調節（殖利率偏貴）";
+        enruNote = `站穩 20 日線（${fmtNum(ma20, 2)}）與 20 週線（${fmtNum(wma20, 2)}），趨勢仍強。`;
+        guardText = `🎉 殖利率偏低（${(estYield * 100).toFixed(2)}%），可調節 30%`;
+        actionReason = "股價漲高導致殖利率偏低，有價差可分批調節 30%，其餘續沿月線移動停利。";
+      } else if (pnlPct >= 0.15) {
+        badgeCls = "b-core"; guardCls = "guard-profit";
+        groupLabel = "🎉 獲利達標（沿月線移動停利）";
+        enruNote = `站穩 20 日線（${fmtNum(ma20, 2)}）與 20 週線（${fmtNum(wma20, 2)}），維持移動停利追蹤。`;
+        guardText = `🎉 獲利 ${fmtSign(pnlPct * 100, 1, "%")}｜守 20 日線（${fmtNum(ma20, 2)}）移動停利`;
+        actionReason = "趨勢健康且已賺超過 +15%，不用急著賣光，收盤沒跌破 20 日線就讓獲利續跑！";
+      } else if (daxiaBuy) {
+        groupRank = 2; badgeCls = "b-buy";
+        groupLabel = "💎 可買進（趨勢穩＋息收便宜）";
+        enruNote = `站穩 20 日線（${fmtNum(ma20, 2)}）與 20 週線（${fmtNum(wma20, 2)}），結構穩健。`;
+        guardText = `💎 趨勢穩＋殖利率 ${(estYield * 100).toFixed(2)}% 便宜區`;
+        actionReason = "均線未破且殖利率落入便宜區，大盤非綠燈時可考慮分批承接。";
       } else {
         enruNote = `站穩 20 日線（${fmtNum(ma20, 2)}）與 20 週線（${fmtNum(wma20, 2)}），趨勢續抱。`;
+        guardText = `🟢 守穩雙均線，距 ${stopLimitLabel} 防線安全`;
+        actionReason = "目前趨勢與損益皆在安全區間，安心續抱觀察即可。";
       }
+    }
 
-      const buyTh = r.target_yield_buy && r.target_yield_buy > 0 ? r.target_yield_buy : 0.055;
-      const sellTh = r.target_yield_sell && r.target_yield_sell > 0 ? r.target_yield_sell : 0.035;
-      let daxiaState = "hold";
-      if (estYield <= 0) {
-        daxiaState = "none";
-        daxiaNote = "暫無官方配息／殖利率資料，以恩如均線趨勢為主。";
-      } else if (estYield >= buyTh) {
-        daxiaState = "buy";
-        daxiaNote = `殖利率 ${(estYield * 100).toFixed(2)}% 落入便宜區（≥ ${(buyTh * 100).toFixed(1)}%），偏存股可分批撿。`;
-      } else if (estYield <= sellTh) {
-        daxiaState = "sell_part";
-        daxiaNote = `殖利率僅 ${(estYield * 100).toFixed(2)}% 偏貴（≤ ${(sellTh * 100).toFixed(1)}%），若賺價差可分批調節 30%。`;
-      } else {
-        daxiaNote = `殖利率 ${(estYield * 100).toFixed(2)}% 屬合理區，暫不加碼、續抱領息。`;
-      }
+    // --- 類型 5：🚀 強勢波段（預設 -8% 紅燈｜破月線與達 -8% 先到先執行｜過熱改盯 5 日線） ---
+    else {
+      guardRule = `停損 ${stopLimitLabel} / 月線 ${fmtNum(ma20, 2)} / 5 日線 ${fmtNum(ma5, 2)}`;
+      daxiaNote = estYield <= 0
+        ? "波段標的以 20 日線與 -8% 損比紀律為主，不看配息硬扛。"
+        : `參考殖利率 ${(estYield * 100).toFixed(2)}%（本檔歸類強勢波段，仍須嚴守停損紀律）。`;
 
-      if (enruState === "sell_all") {
-        groupRank = 1;
-        badgeCls = "b-sell";
-        if (daxiaState === "buy") {
-          groupLabel = "⚠️ 兩派分歧（破週線／息收便宜）";
-          sellPct = 50;
-          actionReason = "趨勢轉空但殖利率偏高：偏波段紀律建議減碼 50%～100%；若改長期領息可減輕賣出比例。";
-        } else {
-          groupLabel = "🚨 可賣出（波段紀律出場）";
-          sellPct = 100;
-          actionReason = "趨勢跌破長期生命線且無高息保護，建議紀律賣出 100% 把資金收回來。";
-        }
-      } else if (enruState === "sell_part") {
-        groupRank = 1;
-        badgeCls = "b-sell";
-        sellPct = 30;
-        groupLabel = daxiaState === "buy" ? "⚠️ 兩派分歧（破月線／息收便宜）" : "🚨 可賣出（破月線先減碼）";
-        actionReason = daxiaState === "buy"
-          ? "短線跌破月線、但殖利率進便宜區：偏波段先減碼 30% 鎖風險；偏存股領息可暫緩賣出。"
-          : "短線跌破 20 日月線，建議先賣出 30% 降低波動，若再破 20 週線則全出。";
-      } else if (daxiaState === "sell_part") {
-        groupRank = 1;
-        groupLabel = "🚨 可賣出（殖利率偏貴調節）";
-        badgeCls = "b-sell";
-        sellPct = 30;
-        actionReason = "股價漲高導致殖利率偏低，若帳面已有不錯價差，可依大俠心法分批獲利調節 30%。";
-      } else if (daxiaState === "buy") {
-        groupRank = 2;
-        groupLabel = "💎 可買進（趨勢穩＋息收便宜）";
-        badgeCls = "b-buy";
-        actionReason = "均線未破且殖利率落入便宜區，大盤非綠燈時可考慮分批加碼（綠燈期間優先買核心不賣）。";
+      if (hitLossStop) {
+        groupRank = 1; isRedAlert = true; sellPct = 100; badgeCls = "b-sell"; guardCls = "guard-red";
+        groupLabel = `🔴 波段紅燈停損（達 ${stopLimitLabel}）`;
+        enruNote = `帳面 ${fmtSign(pnlPct * 100, 1, "%")} 觸及波段 ${stopLimitLabel} 硬停損紅燈，立即執行撤退！`;
+        guardText = `🔴 損比紅燈！帳面 ${fmtSign(pnlPct * 100, 1, "%")} 達 ${stopLimitLabel} 上限，建議全出`;
+        actionReason = `強勢波段嚴禁凹成存股！虧損已達 ${stopLimitLabel} 紅燈防線，建議紀律賣出 100% 守住本金。`;
+      } else if (wma20 > 0 && close < wma20) {
+        groupRank = 1; isRedAlert = true; sellPct = 100; badgeCls = "b-sell"; guardCls = "guard-red";
+        groupLabel = "🔴 波段出場（破 20 週生命線）";
+        enruNote = `跌破 20 週生命線（${fmtNum(wma20, 2)}），波段趨勢已破，建議出清 100%。`;
+        guardText = `🔴 跌破 20 週生命線（${fmtNum(wma20, 2)}），波段轉空全出`;
+        actionReason = "波段股跌破長期生命線即代表多頭結構結束，建議果斷賣出 100% 把資金收回。";
+      } else if (ma20 > 0 && close < ma20) {
+        groupRank = 1; isRedAlert = pnlPct <= 0; sellPct = 50; badgeCls = "b-sell";
+        guardCls = pnlPct <= 0 ? "guard-red" : "guard-amber";
+        groupLabel = pnlPct > 0 ? "🚨 波段破月線（移動停利）" : "🔴 波段破月線轉弱（先減碼）";
+        enruNote = `跌破 20 日月線（${fmtNum(ma20, 2)}），波段動能轉弱，先到先執行賣出 50%（達 ${stopLimitLabel} 全出）。`;
+        guardText = pnlPct > 0
+          ? `🟡 獲利 ${fmtSign(pnlPct * 100, 1, "%")} 破月線（${fmtNum(ma20, 2)}），先落袋 50%`
+          : `🔴 跌破 20 日月線（${fmtNum(ma20, 2)}），建議先減碼 50% 防大賠`;
+        actionReason = pnlPct > 0
+          ? "波段已有獲利但收盤跌破 20 日線，先停利 50% 保住戰果，若連兩日站不回可全出。"
+          : `收盤跌破 20 日線代表波段轉弱，先減碼 50% 降風險；若續跌至 ${stopLimitLabel} 或破週線立即全撤。`;
+      } else if (bias20Pct >= 20 && pnlPct >= 0.10) {
+        groupRank = 1; sellPct = 50; badgeCls = "b-amber"; guardCls = "guard-profit";
+        groupLabel = "🔥 波段乖離過大（盯 5 日線停利）";
+        enruNote = `股價高出 20 日線 +${bias20Pct.toFixed(1)}%（極度過熱），勿苦等破月線才賣！改盯 5 日線（${fmtNum(ma5, 2)}）。`;
+        guardText = `🔥 獲利 ${fmtSign(pnlPct * 100, 1, "%")} 且月線乖離 +${bias20Pct.toFixed(1)}%，先落袋 50%`;
+        actionReason = `短線急漲遠離月線，建議趁強先獲利了結 50%，剩餘改盯 5 日線（${fmtNum(ma5, 2)}）防高檔急殺。`;
+      } else if (pnlPct >= 0.15) {
+        badgeCls = "b-core"; guardCls = "guard-profit";
+        groupLabel = "🎉 波段獲利（守月線移動停利）";
+        enruNote = `站穩 20 日線（${fmtNum(ma20, 2)}）且獲利 ${fmtSign(pnlPct * 100, 1, "%")}，沿月線移動停利。`;
+        guardText = `🎉 波段獲利 ${fmtSign(pnlPct * 100, 1, "%")}｜守月線（${fmtNum(ma20, 2)}）移動停利`;
+        actionReason = "波段趨勢強勁且已達 +15% 獲利，可先分批鎖利，或守住 20 日線續抱讓獲利放大！";
       } else {
-        groupRank = 3;
-        groupLabel = "👀 需觀察（雙派皆無賣訊）";
-        badgeCls = "b-watch";
-        actionReason = "目前趨勢與殖利率皆在安全區間，安心續抱觀察即可。";
+        enruNote = `站穩 20 日線（${fmtNum(ma20, 2)}）與 20 週線（${fmtNum(wma20, 2)}），波段續抱。`;
+        guardText = `🟢 波段趨勢健康｜守月線 ${fmtNum(ma20, 2)} 與 ${stopLimitLabel} 防線`;
+        actionReason = "目前站穩月線且未觸及停損防線，照紀律續抱觀察即可。";
       }
     }
 
     return {
-      ...r, name, close, chgPct, ma20, wma20, marketVal, costVal, pnlAmt, pnlPct,
-      estDiv, estYield, isBlackK, isCore, groupRank, groupLabel, badgeCls, sellPct,
+      ...r, name, close, chgPct, ma5, ma20, wma20, bias20Pct, fLots, tLots,
+      marketVal, costVal, pnlAmt, pnlPct, estDiv, estYield, isBlackK, isCore, isObserve,
+      stratMeta, stopLimit, stopLimitLabel, hitLossStop, isRedAlert,
+      guardCls, guardText, guardRule, groupRank, groupLabel, badgeCls, sellPct,
       enruNote, daxiaNote, actionReason
     };
   });
 
-  list.sort((a, b) => a.groupRank - b.groupRank || b.marketVal - a.marketVal);
+  // 排序：紅燈停損最優先 → 其他賣訊 → 買進／到價 → 續抱／觀察
+  list.sort(
+    (a, b) =>
+      (b.isRedAlert ? 1 : 0) - (a.isRedAlert ? 1 : 0) ||
+      a.groupRank - b.groupRank ||
+      b.marketVal - a.marketVal
+  );
   return list;
 }
 
-/* ==================== 渲染私密層畫面 ==================== */
+/* ==================== 九、渲染私密層畫面（庫存總覽、買股配置、賣股計畫） ==================== */
 function renderPrivateViews() {
   const statusBar = document.getElementById("vault-status-bar");
   if (vaultState.loading) {
@@ -673,6 +1051,8 @@ function renderPrivateViews() {
   if (!vaultState.unlocked) {
     statusBar.innerHTML = "";
     document.getElementById("portfolio-summary").innerHTML = "";
+    const fb = document.getElementById("portfolio-filter-bar");
+    if (fb) fb.innerHTML = "";
     document.getElementById("portfolio-list").innerHTML = renderVaultLockUI("私房庫存");
     document.getElementById("sell-plan-content").innerHTML = renderVaultLockUI("今日賣股計畫");
     document.getElementById("buy-plan-content").innerHTML = renderBuyPlanLocked();
@@ -680,11 +1060,13 @@ function renderPrivateViews() {
     return;
   }
 
+  const realCount = vaultState.evaluated.filter((x) => !x.isObserve).length;
+  const obsCount = vaultState.evaluated.filter((x) => x.isObserve).length;
   statusBar.innerHTML = `
     <div class="vault-bar">
-      <span>🔓 已解鎖私房試算表（共 <strong>${vaultState.evaluated.length}</strong> 檔｜最後同步 ${vaultState.updatedAt}）</span>
+      <span>🔓 已解鎖試算表（持股 <strong>${realCount}</strong> 檔${obsCount ? `｜觀察 <strong>${obsCount}</strong> 檔` : ""}｜同步 ${vaultState.updatedAt}）</span>
       <div style="display:flex;gap:6px;">
-        <button class="cta-btn secondary small" onclick="refreshVault()">🔄 同步試算表</button>
+        <button class="cta-btn secondary small" onclick="refreshVault()">🔄 同步</button>
         <button class="cta-btn secondary small" onclick="lockVault()">🔒 上鎖</button>
       </div>
     </div>
@@ -696,19 +1078,35 @@ function renderPrivateViews() {
   renderDividendCalendar();
 }
 
+function setHoldFilter(tag) {
+  activeHoldFilter = tag;
+  renderPortfolioOverview();
+}
+
 function renderPortfolioOverview() {
   const items = vaultState.evaluated;
-  const totalVal = items.reduce((s, x) => s + x.marketVal, 0);
-  const totalCost = items.reduce((s, x) => s + x.costVal, 0);
+  const held = items.filter((x) => !x.isObserve);
+  const totalVal = held.reduce((s, x) => s + x.marketVal, 0);
+  const totalCost = held.reduce((s, x) => s + x.costVal, 0);
   const totalPnl = totalVal - totalCost;
   const totalPct = totalCost > 0 ? (totalPnl / totalCost) * 100 : 0;
 
-  const cSell = items.filter((x) => x.groupRank === 1).length;
+  const cRed = held.filter((x) => x.isRedAlert).length;
+  const cSell = held.filter((x) => x.groupRank === 1).length;
   const cBuy = items.filter((x) => x.groupRank === 2).length;
-  const cWatch = items.filter((x) => x.groupRank === 3).length;
+  const cWatch = held.filter((x) => x.groupRank === 3).length;
+
+  // 5:3:2 實際部位佔比（不含觀察追蹤）
+  const valByStrat = { "穩健領息": 0, "價值拉回": 0, "強勢波段": 0, "預計退場": 0 };
+  held.forEach((x) => {
+    if (valByStrat[x.strategy] !== undefined) valByStrat[x.strategy] += x.marketVal;
+    else valByStrat["強勢波段"] += x.marketVal;
+  });
+  const pctOf = (k) => (totalVal > 0 ? (valByStrat[k] / totalVal) * 100 : 0);
+  const pDiv = pctOf("穩健領息"), pVal = pctOf("價值拉回"), pSwg = pctOf("強勢波段"), pExt = pctOf("預計退場");
 
   document.getElementById("portfolio-summary").innerHTML = `
-    <div class="grid-4" style="margin-bottom:14px;">
+    <div class="grid-4" style="margin-bottom:12px;">
       <div class="mini-box">
         <div class="mini-label">庫存總市值</div>
         <div class="mini-val gold">$${fmtInt(totalVal)}</div>
@@ -720,62 +1118,115 @@ function renderPortfolioOverview() {
         <div class="mini-sub ${signCls(totalPnl)}">${fmtSign(totalPct, 2, "%")}</div>
       </div>
       <div class="mini-box">
-        <div class="mini-label">🚨 留意賣出 / 💎 可買</div>
-        <div class="mini-val"><span class="txt-sell">${cSell} 檔</span> / <span class="txt-buy">${cBuy} 檔</span></div>
-        <div class="mini-sub muted">已依緊急度由上而下排好</div>
+        <div class="mini-label">🔴 紅燈 / 🚨 賣訊</div>
+        <div class="mini-val"><span class="txt-sell">${cRed} 檔</span> / ${cSell} 檔</div>
+        <div class="mini-sub muted">達 -8%／-10% 自動置頂</div>
       </div>
       <div class="mini-box">
-        <div class="mini-label">🛡️/👀 續抱觀察</div>
-        <div class="mini-val">${cWatch} 檔</div>
-        <div class="mini-sub muted">核心不賣已開啟保護</div>
+        <div class="mini-label">💎 可買 / 🛡️ 續抱</div>
+        <div class="mini-val"><span class="txt-buy">${cBuy} 檔</span> / ${cWatch} 檔</div>
+        <div class="mini-sub muted">穩健領息已鎖定保護</div>
+      </div>
+    </div>
+
+    <div class="alloc-mix-card">
+      <div class="alloc-mix-head">
+        <span>⚖️ 目前 5：3：2 部位配置現況</span>
+        <span class="muted" style="font-weight:400;">目標：領息 50% / 拉回 30% / 波段 20%</span>
+      </div>
+      <div class="alloc-bar">
+        <div class="alloc-seg-div" style="width:${pDiv.toFixed(1)}%"></div>
+        <div class="alloc-seg-val" style="width:${pVal.toFixed(1)}%"></div>
+        <div class="alloc-seg-swg" style="width:${pSwg.toFixed(1)}%"></div>
+        ${pExt > 0 ? `<div class="alloc-seg-ext" style="width:${pExt.toFixed(1)}%"></div>` : ""}
+      </div>
+      <div class="alloc-legend">
+        <span><i class="alloc-dot alloc-seg-div"></i>🛡️ 穩健領息 <strong>${pDiv.toFixed(1)}%</strong>（$${fmtInt(valByStrat["穩健領息"])}）</span>
+        <span><i class="alloc-dot alloc-seg-val"></i>💎 價值拉回 <strong>${pVal.toFixed(1)}%</strong>（$${fmtInt(valByStrat["價值拉回"])}）</span>
+        <span><i class="alloc-dot alloc-seg-swg"></i>🚀 強勢波段 <strong>${pSwg.toFixed(1)}%</strong>（$${fmtInt(valByStrat["強勢波段"])}）</span>
+        ${pExt > 0 ? `<span><i class="alloc-dot alloc-seg-ext"></i>⏳ 預計退場 <strong>${pExt.toFixed(1)}%</strong></span>` : ""}
       </div>
     </div>
   `;
 
-  document.getElementById("portfolio-list").innerHTML = items.map((x) => `
-    <div class="stock-card">
+  // 一鍵策略篩選鈕
+  const filterBar = document.getElementById("portfolio-filter-bar");
+  if (filterBar) {
+    const cnt = (k) => items.filter((x) => x.strategy === k).length;
+    const pills = [
+      { key: "全部", label: `全部（${items.length}）` },
+      { key: "紅燈警示", label: `🔴 賣出／紅燈（${cSell}）` },
+      { key: "穩健領息", label: `🛡️ 穩健領息（${cnt("穩健領息")}）` },
+      { key: "價值拉回", label: `💎 價值拉回（${cnt("價值拉回")}）` },
+      { key: "強勢波段", label: `🚀 強勢波段（${cnt("強勢波段")}）` }
+    ];
+    if (cnt("觀察追蹤") > 0) pills.push({ key: "觀察追蹤", label: `👀 觀察追蹤（${cnt("觀察追蹤")}）` });
+    if (cnt("預計退場") > 0) pills.push({ key: "預計退場", label: `⏳ 預計退場（${cnt("預計退場")}）` });
+
+    filterBar.innerHTML = `<div class="filter-pills">` + pills.map((p) => `
+      <button class="pill-btn ${activeHoldFilter === p.key ? "active" : ""}" onclick="setHoldFilter('${p.key}')">${p.label}</button>
+    `).join("") + `</div>`;
+  }
+
+  const visible = items.filter((x) => {
+    if (activeHoldFilter === "全部") return true;
+    if (activeHoldFilter === "紅燈警示") return x.groupRank === 1 || x.isRedAlert;
+    return x.strategy === activeHoldFilter;
+  });
+
+  if (!visible.length) {
+    document.getElementById("portfolio-list").innerHTML = `<div class="empty-state">目前「${activeHoldFilter}」分類下沒有標的。</div>`;
+    return;
+  }
+
+  document.getElementById("portfolio-list").innerHTML = visible.map((x, idx) => `
+    <div class="stock-card ${x.isRedAlert ? "card-red-alert" : ""}">
       <div class="stock-head">
         <div>
           <div class="stock-name">${x.stock_id} ${x.name}</div>
+          <span class="badge ${x.stratMeta.badgeCls}">${x.stratMeta.label}</span>
           <span class="badge ${x.badgeCls}">${x.groupLabel}</span>
-          <span class="badge b-watch">${x.strategy}</span>
         </div>
         <div class="stock-price">
           <div>現價 ${fmtNum(x.close, 2)} <span class="${signCls(x.chgPct)}" style="font-size:0.8rem;">(${fmtSign(x.chgPct, 2, "%")})</span></div>
-          <div class="${signCls(x.pnlAmt)}" style="font-size:0.85rem;">
-            ${x.pnlAmt >= 0 ? "+" : ""}${fmtInt(x.pnlAmt)} 元（${fmtSign(x.pnlPct * 100, 1, "%")}）
-          </div>
+          ${x.isObserve
+            ? `<div class="muted" style="font-size:0.82rem;">${x.avg_cost > 0 ? "目標買價 " + fmtNum(x.avg_cost, 2) : "尚未設目標價"}</div>`
+            : `<div class="${signCls(x.pnlAmt)}" style="font-size:0.85rem;">${x.pnlAmt >= 0 ? "+" : ""}${fmtInt(x.pnlAmt)} 元（${fmtSign(x.pnlPct * 100, 1, "%")}）</div>`}
         </div>
       </div>
+
+      <div class="guard-banner ${x.guardCls}">
+        <span>${x.guardText}</span>
+        <span class="guard-rule">${x.guardRule}</span>
+      </div>
+
+      ${renderChipsHtml(x.fLots, x.tLots, x.bias20Pct)}
+
       <div class="kv-row">
-        <span>持股：<strong>${fmtInt(x.shares)} 股</strong></span>
-        <span>均價：${fmtNum(x.avg_cost, 2)}</span>
-        <span>市值：$${fmtInt(x.marketVal)}</span>
+        ${x.isObserve ? "" : `<span>持股：<strong>${fmtInt(x.shares)} 股</strong></span><span>均價：${fmtNum(x.avg_cost, 2)}</span><span>市值：$${fmtInt(x.marketVal)}</span>`}
+        <span>5 日線：${fmtNum(x.ma5, 2)}</span>
+        <span>月線：${fmtNum(x.ma20, 2)}</span>
         ${x.estYield > 0 ? `<span>殖利率：<strong class="gold">${(x.estYield * 100).toFixed(2)}%</strong></span>` : ""}
       </div>
       <div class="dual-views">
-        <div class="view-box"><div class="view-title">⚔️ 恩如視角（趨勢）</div>${x.enruNote}</div>
-        <div class="view-box"><div class="view-title">📜 大俠視角（息收）</div>${x.daxiaNote}</div>
+        <div class="view-box"><div class="view-title">⚔️ 恩如視角（趨勢／損比）</div>${x.enruNote}</div>
+        <div class="view-box"><div class="view-title">📜 大俠視角（息收／體質）</div>${x.daxiaNote}</div>
       </div>
       <div class="reason-text"><strong>🕯️ 綜合建議：</strong>${x.actionReason}</div>
+      ${renderCardToolsHtml(x.stock_id, "hold-" + idx)}
     </div>
   `).join("");
 }
 
-/* ==================== 今日買股配置（綠燈選項 A） ==================== */
+/* ==================== 十、今日買股配置（綠燈選項 A）與今日賣股計畫 ==================== */
 function renderBuyPlanLocked() {
   const lc = DATA.market_status.light_code;
   const ruleText = lc === "red"
     ? "紅燈順風：預設 70% 優先配給庫存便宜存股、30% 配給新推薦波段／共鳴股。"
     : lc === "yellow"
       ? "黃燈震盪：波段比重減半（優先照顧便宜存股，波段最多 15%）。"
-      : "綠燈選項 A（折衷穩健）：波段買進固定 0%，僅在核心不賣落入便宜區時小額投入 30%～40%，強制保留 60%～70% 現金！";
-  return `
-    <div class="reason-text" style="margin-top:0;margin-bottom:14px;">
-      <strong>今日大盤資金紀律：</strong>${ruleText}
-    </div>
-    ${renderVaultLockUI("今日買股配置與佔比")}
-  `;
+      : "綠燈選項 A（折衷穩健）：波段買進固定 0%，僅在穩健領息（核心不賣）落入便宜區時小額投入 30%～40%，強制保留 60%～70% 現金！";
+  return `<div class="reason-text" style="margin-top:0;margin-bottom:14px;"><strong>今日大盤資金紀律：</strong>${ruleText}</div>${renderVaultLockUI("今日買股配置與佔比")}`;
 }
 
 function updateBuyBudget(val) {
@@ -793,7 +1244,7 @@ function renderBuyPlanUnlocked() {
     lc === "green" ? x.isCore && x.groupRank === 2 : x.groupRank === 2
   );
 
-  const ownedIds = new Set(vaultState.evaluated.map((x) => x.stock_id));
+  const ownedIds = new Set(vaultState.evaluated.filter((x) => !x.isObserve).map((x) => x.stock_id));
   let swingPicks = [];
   if (lc !== "green") {
     const dualPicks = (DATA.dual_list || []).slice(0, 2).map((x) => ({
@@ -814,11 +1265,8 @@ function renderBuyPlanUnlocked() {
         }));
   }
 
-  let corePct = 0;
-  let swingPct = 0;
-
+  let corePct = 0, swingPct = 0;
   if (lc === "green") {
-    swingPct = 0;
     if (buyCore.length) corePct = buyCore.some((x) => x.isBlackK) ? 40 : 30;
   } else if (lc === "yellow") {
     corePct = buyCore.length ? 60 : 0;
@@ -834,8 +1282,8 @@ function renderBuyPlanUnlocked() {
         <div class="gold" style="font-size:1.25rem;font-weight:700;margin-bottom:6px;">🛑 今日建議投入：0%（宜觀望留現金）</div>
         <p style="font-size:0.88rem;margin:0 auto;max-width:480px;">
           ${lc === "green"
-            ? "目前大盤亮綠燈（波段 0%），且核心不賣標的尚未落入便宜加碼區，安心保留現金等更好買點！"
-            : "今日庫存無便宜加碼訊號，且無符合紀律的新波段訊號，沒好球就不揮棒！"}
+            ? "目前大盤亮綠燈（波段 0%），且穩健領息標的尚未落入便宜加碼區，安心保留現金等更好買點！"
+            : "今日庫存與觀察清單無便宜買訊，且無符合紀律的新波段訊號，沒好球就不揮棒！"}
         </p>
       </div>
     `;
@@ -850,7 +1298,9 @@ function renderBuyPlanUnlocked() {
     buyCore.forEach((x) => {
       const amt = budget * (eachPct / 100);
       planRows.push({
-        tag: lc === "green" ? "💎 綠燈打折小額撿（核心不賣）" : "💎 優先顧庫存（便宜加碼）",
+        tag: x.isObserve
+          ? "🎯 觀察清單到價／便宜"
+          : (lc === "green" ? "💎 綠燈打折小額撿（穩健領息）" : "💎 優先顧庫存（便宜加碼）"),
         badgeCls: "b-buy",
         stock_id: x.stock_id,
         name: x.name,
@@ -890,7 +1340,7 @@ function renderBuyPlanUnlocked() {
         <div class="mini-sub muted">約 $${fmtInt((budget * totalPct) / 100)}</div>
       </div>
       <div class="mini-box">
-        <div class="mini-label">庫存便宜存股</div>
+        <div class="mini-label">便宜領息／到價</div>
         <div class="mini-val txt-buy">${corePct}%</div>
         <div class="mini-sub muted">${buyCore.length} 檔達標</div>
       </div>
@@ -909,7 +1359,7 @@ function renderBuyPlanUnlocked() {
     <div class="budget-input-row">
       <span>💵 試算今日打算投入的閒錢預算（新台幣）：</span>
       <input type="number" min="0" step="1000" value="${budget}" onchange="updateBuyBudget(this.value)" />
-      <span class="muted" style="font-size:0.8rem;">（改完數字點空白處即重算零股數）</span>
+      <span class="muted" style="font-size:0.8rem;">（改完點空白處即重算零股數）</span>
     </div>
 
     ${planRows.map((p) => `
@@ -931,10 +1381,9 @@ function renderBuyPlanUnlocked() {
   `;
 }
 
-/* ==================== 今日賣股計畫 ==================== */
 function renderSellPlanUnlocked() {
   const box = document.getElementById("sell-plan-content");
-  const sellList = vaultState.evaluated.filter((x) => x.groupRank === 1);
+  const sellList = vaultState.evaluated.filter((x) => !x.isObserve && x.groupRank === 1);
   const coreList = vaultState.evaluated.filter((x) => x.isCore);
 
   let html = "";
@@ -942,19 +1391,19 @@ function renderSellPlanUnlocked() {
     html += `
       <div class="empty-state" style="margin-bottom:14px;">
         <div class="txt-buy" style="font-size:1.2rem;margin-bottom:6px;">✅ 今日無賣出訊號（0% 賣出）</div>
-        <div style="font-size:0.88rem;">手上的一般持股目前皆無破線或過貴警報，預計退場標的亦尚未觸發分批點，安心續抱即可！</div>
+        <div style="font-size:0.88rem;">手上的價值拉回與強勢波段持股目前皆未觸及損比紅燈（-8%／-10%）或破線警報，安心續抱即可！</div>
       </div>
     `;
   } else {
-    html += sellList.map((x) => {
+    html += sellList.map((x, idx) => {
       const sellShares = Math.max(1, Math.round(x.shares * (x.sellPct / 100)));
       return `
-        <div class="stock-card" style="border-color:var(--sell-bd);">
+        <div class="stock-card ${x.isRedAlert ? "card-red-alert" : ""}" style="border-color:var(--sell-bd);">
           <div class="stock-head">
             <div>
               <div class="stock-name">${x.stock_id} ${x.name}</div>
+              <span class="badge ${x.stratMeta.badgeCls}">${x.stratMeta.label}</span>
               <span class="badge b-sell">建議賣出佔比：${x.sellPct}%</span>
-              <span class="badge b-watch">${x.strategy}</span>
             </div>
             <div class="stock-price">
               <div class="txt-sell">約賣出 ${fmtInt(sellShares)} 股 / 共 ${fmtInt(x.shares)} 股</div>
@@ -963,11 +1412,17 @@ function renderSellPlanUnlocked() {
               </div>
             </div>
           </div>
+          <div class="guard-banner ${x.guardCls}">
+            <span>${x.guardText}</span>
+            <span class="guard-rule">${x.guardRule}</span>
+          </div>
+          ${renderChipsHtml(x.fLots, x.tLots, x.bias20Pct)}
           <div class="dual-views">
-            <div class="view-box"><div class="view-title">⚔️ 恩如視角</div>${x.enruNote}</div>
-            <div class="view-box"><div class="view-title">📜 大俠視角</div>${x.daxiaNote}</div>
+            <div class="view-box"><div class="view-title">⚔️ 恩如視角（趨勢／損比）</div>${x.enruNote}</div>
+            <div class="view-box"><div class="view-title">📜 大俠視角（息收／體質）</div>${x.daxiaNote}</div>
           </div>
           <div class="reason-text"><strong>🕯️ 賣出原因：</strong>${x.actionReason}</div>
+          ${renderCardToolsHtml(x.stock_id, "sell-" + idx)}
         </div>
       `;
     }).join("");
@@ -976,9 +1431,9 @@ function renderSellPlanUnlocked() {
   if (coreList.length) {
     html += `
       <div class="mini-box" style="margin-top:12px;">
-        <div class="gold" style="font-weight:700;font-size:0.88rem;margin-bottom:4px;">🛡️ 已鎖定保護・原則不賣之核心存股（${coreList.length} 檔）</div>
+        <div class="gold" style="font-weight:700;font-size:0.88rem;margin-bottom:4px;">🛡️ 已鎖定保護・穩健領息（核心不賣）名單（${coreList.length} 檔）</div>
         <div class="muted" style="font-size:0.82rem;">
-          ${coreList.map((x) => `${x.stock_id} ${x.name}`).join("、")} —— 已自動排除於賣出名單外。
+          ${coreList.map((x) => `${x.stock_id} ${x.name}`).join("、")} —— 已自動排除於機械停損名單外（達 -15% 僅於庫存提醒重檢體質）。
         </div>
       </div>
     `;
@@ -986,13 +1441,12 @@ function renderSellPlanUnlocked() {
   box.innerHTML = html;
 }
 
-/* ==================== 全台股 1～12 月除息月曆 ＋ 除息填息快打雷達 ==================== */
+/* ==================== 十一、全台股 1～12 月除息月曆 ＋ 除息填息快打雷達 ==================== */
 function setCalTab(tab) {
   activeCalTab = tab;
   renderDividendCalendar();
 }
 
-// 彙整 1~12 月全台股除息分桶資料（供月曆外殼與搜尋結果共用）
 function buildExDivBuckets() {
   const upcoming60 = (DATA.upcoming_exdiv || []).filter((x) => x.days_left >= 0 && x.days_left <= 60);
   const allMonths = DATA.exdiv_all_months || [];
@@ -1028,7 +1482,7 @@ function buildExDivBuckets() {
   });
 
   const ownedMap = {};
-  (vaultState.evaluated || []).forEach((x) => { ownedMap[x.stock_id] = x; });
+  (vaultState.evaluated || []).filter((x) => !x.isObserve).forEach((x) => { ownedMap[x.stock_id] = x; });
   return { upcoming60, monthBuckets, ownedMap };
 }
 
@@ -1037,15 +1491,15 @@ function renderExDivRadarSection(ownedMap) {
   const isGreen = DATA.market_status.light_code === "green";
 
   const greenWarn = isGreen
-    ? `<div class="notice-green">🟢 <strong>綠燈煞車警報：</strong>目前台股處於空方綠燈，市場追價意願低、除息後極易「貼息套牢」。以下名單今日<strong>僅供觀察練習，切勿衝動進場搶短</strong>！</div>`
+    ? `<div class="notice-green">🟢 <strong>綠燈煞車警報：</strong>目前台股處於空方綠燈，除息後極易「貼息套牢」。以下名單今日<strong>僅供觀察練習，切勿衝動搶短</strong>！</div>`
     : `<div class="mini-box" style="margin-bottom:12px;font-size:0.83rem;">
-         💡 <strong>除息短打新手須知：</strong>除息當天股價會直接扣除配息金額，必須「漲回填息並超過交易手續費＋證交稅」才算真賺錢；也可觀察除息前若已有拉抬，於除息前一日先行獲利了結。
+         💡 <strong>除息短打須知：</strong>除息當天股價會直接扣除配息金額，必須「漲回填息並超過手續費＋證交稅」才算真賺錢。
        </div>`;
 
   const rulesCard = `
     <div class="mini-box" style="margin-bottom:12px;font-size:0.8rem;color:var(--muted);">
       <strong class="gold">雙工法 4 道安全濾網：</strong>
-      ① 未來 3～14 天除息 ｜ ② 恩如趨勢（站上 20 日與翻揚 20 週線、乖離 ≤ 8%、均量 ≥ 300 張）｜ ③ 大俠息收（年殖利率 ≥ 4.5%、個股本益比 ≤ 22）｜ ④ 附來回手續費損益兩平價與停損底線。
+      ① 未來 3～14 天除息 ｜ ② 恩如趨勢（站上 20 日與翻揚 20 週線、乖離 ≤ 8%、均量 ≥ 300 張）｜ ③ 大俠息收（殖利率 ≥ 4.5%、本益比 ≤ 22）｜ ④ 附手續費損益兩平與停損底線。
     </div>
   `;
 
@@ -1053,34 +1507,27 @@ function renderExDivRadarSection(ownedMap) {
     return greenWarn + rulesCard + `
       <div class="empty-state">
         <div class="gold" style="font-size:1.15rem;font-weight:700;margin-bottom:6px;">⚡ 今日無同時通過雙工法 4 道濾網的近期除息標的</div>
-        <div style="font-size:0.86rem;">寧缺勿濫！沒有「趨勢站穩＋高息保護」的除息好球時，乖乖保留現金最安全。</div>
+        <div style="font-size:0.86rem;">寧缺勿濫！沒有好球時乖乖保留現金最安全。</div>
       </div>
     `;
   }
 
-  const cards = radar.map((x) => {
+  const cards = radar.map((x, idx) => {
     const isOwned = !!ownedMap[x.stock_id];
-    let calcHtml = "";
-    if (x.cash_div > 0 && x.ex_ref_price !== null) {
-      calcHtml = `
-        <div class="reason-text">
-          <strong>🧮 交易成本與退場紀律試算（估算來回手續費＋證交稅約 ${x.cost_pct}%）：</strong><br/>
-          • 預估除息參考價：<strong>${fmtNum(x.ex_ref_price, 2)} 元</strong>（現價 ${fmtNum(x.close, 2)} － 股息 ${x.cash_div.toFixed(2)}）<br/>
-          • 若參與除息：除息後股價至少須漲回 <strong class="txt-buy">${fmtNum(x.breakeven_after_ex, 2)} 元以上</strong> 才打平交易成本；漲回 <strong>${fmtNum(x.close, 2)} 元</strong> 才算完整填息賺滿股息。<br/>
-          • 若除息前先賣（只賺除息前波段）：須漲破 <strong>${fmtNum(x.breakeven_pre_ex, 2)} 元</strong> 才開始獲利。<br/>
-          • 🛑 短打防守停損底線：除息後若跌破參考月線 <strong>${fmtNum(x.stop_loss_ref, 2)} 元</strong>，務必紀律退場。
-        </div>
-      `;
-    } else {
-      calcHtml = `
-        <div class="reason-text">
-          <strong>🧮 交易成本與退場紀律試算（估算來回手續費＋證交稅約 ${x.cost_pct}%）：</strong><br/>
-          • 本次確切配息金額尚待投信／公司公告（暫以近一年年化殖利率 ${x.est_yield_pct.toFixed(2)}% 評估）。<br/>
-          • 若除息前搶反彈先賣：股價須漲破 <strong class="txt-buy">${fmtNum(x.breakeven_pre_ex, 2)} 元</strong> 才扣完手續費與證交稅。<br/>
-          • 🛑 短打防守底線：跌破 20 日月線（<strong>${fmtNum(x.stop_loss_ref, 2)} 元</strong>）即紀律退出。
-        </div>
-      `;
-    }
+    const calcHtml = (x.cash_div > 0 && x.ex_ref_price !== null)
+      ? `<div class="reason-text">
+           <strong>🧮 交易成本與退場紀律試算（估算來回手續費＋證交稅約 ${x.cost_pct}%）：</strong><br/>
+           • 預估除息參考價：<strong>${fmtNum(x.ex_ref_price, 2)} 元</strong>（現價 ${fmtNum(x.close, 2)} － 股息 ${x.cash_div.toFixed(2)}）<br/>
+           • 若參與除息：須漲回 <strong class="txt-buy">${fmtNum(x.breakeven_after_ex, 2)} 元以上</strong> 才打平交易成本；漲回 <strong>${fmtNum(x.close, 2)} 元</strong> 算完整填息。<br/>
+           • 若除息前先賣：須漲破 <strong>${fmtNum(x.breakeven_pre_ex, 2)} 元</strong> 才開始獲利。<br/>
+           • 🛑 防守停損底線：除息後跌破參考月線 <strong>${fmtNum(x.stop_loss_ref, 2)} 元</strong> 紀律退場。
+         </div>`
+      : `<div class="reason-text">
+           <strong>🧮 交易成本與退場紀律試算（來回成本約 ${x.cost_pct}%）：</strong><br/>
+           • 本次配息尚待公告（暫以近一年年化殖利率 ${x.est_yield_pct.toFixed(2)}% 評估）。<br/>
+           • 若除息前先賣：須漲破 <strong class="txt-buy">${fmtNum(x.breakeven_pre_ex, 2)} 元</strong> 才扣完手續費與稅。<br/>
+           • 🛑 防守底線：跌破 20 日月線（<strong>${fmtNum(x.stop_loss_ref, 2)} 元</strong>）即紀律退出。
+         </div>`;
 
     return `
       <div class="stock-card" style="${isOwned ? "border-color:var(--terra);" : ""}">
@@ -1096,6 +1543,7 @@ function renderExDivRadarSection(ownedMap) {
             <div class="${signCls(x.chg_pct)}" style="font-size:0.82rem;">${fmtSign(x.chg_pct, 2, "%")}</div>
           </div>
         </div>
+        ${renderChipsHtml(x.f, x.t, x.bias20)}
         <div class="kv-row">
           <span>本次公告配息：<strong class="gold">${fmtDivLabel(x.cash_div)}</strong></span>
           <span>20 日線：${fmtNum(x.ma20, 2)}</span>
@@ -1107,6 +1555,7 @@ function renderExDivRadarSection(ownedMap) {
           <div class="view-box"><div class="view-title">📜 大俠息收關（通過）</div>${x.daxia_reason}</div>
         </div>
         ${calcHtml}
+        ${renderCardToolsHtml(x.stock_id, "radar-" + idx)}
       </div>
     `;
   }).join("");
@@ -1114,7 +1563,6 @@ function renderExDivRadarSection(ownedMap) {
   return greenWarn + rulesCard + cards;
 }
 
-// 【本次修復】切換月份／解鎖時畫出上方按鈕與固定搜尋框；打字時只刷新下方 #cal-results-area，不再搶走游標焦點
 function renderDividendCalendar() {
   const box = document.getElementById("div-calendar-box");
   if (!box || !DATA) return;
@@ -1125,14 +1573,14 @@ function renderDividendCalendar() {
 
   let myAnnualBanner = "";
   if (vaultState.unlocked) {
-    const annualCash = vaultState.evaluated.reduce((sum, x) => {
+    const annualCash = vaultState.evaluated.filter((x) => !x.isObserve).reduce((sum, x) => {
       if (x.shares > 0 && x.estDiv > 0) return sum + x.shares * x.estDiv;
       if (x.shares > 0 && x.estYield > 0) return sum + x.marketVal * x.estYield;
       return sum;
     }, 0);
     myAnnualBanner = `
       <div class="mini-box" style="margin-bottom:12px;">
-        <span class="muted">依目前持股與預估／官方殖利率推估全年股息：</span>
+        <span class="muted">依目前持股推估全年股息：</span>
         <strong class="gold" style="font-size:1.05rem;">約 $${fmtInt(annualCash)} 元</strong>
         <span class="muted" style="font-size:0.78rem;">（僅供領息節奏參考）</span>
       </div>
@@ -1141,26 +1589,17 @@ function renderDividendCalendar() {
 
   const topPill = `
     <div class="filter-pills">
-      <button class="pill-btn ${activeCalTab === "upcoming60" ? "active" : ""}" onclick="setCalTab('upcoming60')">
-        🔥 未來 60 天已公告（${upcoming60.length} 檔）
-      </button>
-      <button class="pill-btn ${activeCalTab === "radar" ? "active" : ""}" onclick="setCalTab('radar')">
-        ⚡ 除息填息快打雷達（${radarCount} 檔）
-      </button>
-      <button class="pill-btn ${activeCalTab === String(nowMonth) ? "active" : ""}" onclick="setCalTab('${nowMonth}')">
-        📍 快速看本月（${nowMonth} 月）
-      </button>
+      <button class="pill-btn ${activeCalTab === "upcoming60" ? "active" : ""}" onclick="setCalTab('upcoming60')">🔥 未來 60 天已公告（${upcoming60.length} 檔）</button>
+      <button class="pill-btn ${activeCalTab === "radar" ? "active" : ""}" onclick="setCalTab('radar')">⚡ 除息填息快打雷達（${radarCount} 檔）</button>
+      <button class="pill-btn ${activeCalTab === String(nowMonth) ? "active" : ""}" onclick="setCalTab('${nowMonth}')">📍 本月（${nowMonth} 月）</button>
     </div>
   `;
 
   const monthButtons = `<div class="month-grid">` + monthBuckets.map((mapObj, idx) => {
     const m = idx + 1;
-    const isAct = activeCalTab === String(m);
-    const isNow = m === nowMonth;
     return `
-      <button class="month-btn ${isAct ? "active" : ""} ${isNow ? "is-now" : ""}" onclick="setCalTab('${m}')">
-        ${m} 月
-        <span class="m-cnt">${mapObj.size} 檔</span>
+      <button class="month-btn ${activeCalTab === String(m) ? "active" : ""} ${m === nowMonth ? "is-now" : ""}" onclick="setCalTab('${m}')">
+        ${m} 月<span class="m-cnt">${mapObj.size} 檔</span>
       </button>
     `;
   }).join("") + `</div>`;
@@ -1170,7 +1609,6 @@ function renderDividendCalendar() {
     return;
   }
 
-  // 搜尋框與勾選項獨立放在外殼裡，輸入文字只觸發 onCalFilterChange() 更新下方清單
   const filterBar = `
     <div class="search-bar-row">
       <input id="cal-search-input" class="text-input" style="flex:1;min-width:190px;padding-right:12px;" type="text"
@@ -1194,7 +1632,6 @@ function renderDividendCalendar() {
   renderCalResultsList();
 }
 
-// 【本次修復】打字或切換勾選項時只更新下方結果，不重建搜尋框，連續輸入順暢不中斷
 function onCalFilterChange() {
   const inp = document.getElementById("cal-search-input");
   const hy = document.getElementById("cal-chk-hy");
@@ -1215,16 +1652,12 @@ function renderCalResultsList() {
   let list = [];
   if (activeCalTab === "upcoming60") {
     list = upcoming60.map((u) => ({
-      stock_id: u.stock_id,
-      name: u.name,
-      announced: true,
-      ex_date: u.ex_date,
-      days_left: u.days_left,
-      cash_div: u.cash_div
+      stock_id: u.stock_id, name: u.name, announced: true,
+      ex_date: u.ex_date, days_left: u.days_left, cash_div: u.cash_div
     }));
   } else {
     const mIdx = parseInt(activeCalTab, 10) - 1;
-    list = mIdx >= 0 && mIdx < 12 ? Array.from(monthBuckets[mIdx].values()) : [];
+    list = (mIdx >= 0 && mIdx < 12) ? Array.from(monthBuckets[mIdx].values()) : [];
   }
 
   const kw = calSearchKw.trim().toLowerCase();
@@ -1279,7 +1712,7 @@ function renderCalResultsList() {
   area.innerHTML = `<div class="muted" style="font-size:0.81rem;margin-bottom:10px;">${titleLabel}</div>` + rowsHtml;
 }
 
-/* ==================== 分頁 4：新手教學卡片 ==================== */
+/* ==================== 十二、分頁 4：新手教學手札 ==================== */
 function renderLessons() {
   const lessons = DATA.lessons || [];
   const cats = ["全部", ...Array.from(new Set(lessons.map((l) => l.category)))];
@@ -1314,4 +1747,5 @@ function setLessonCat(cat) {
   renderLessons();
 }
 
+// 啟動應用程式
 initApp();

@@ -3,17 +3,21 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <!-- 手機頂部狀態列色：宣紙米白（與主背景一致） -->
   <meta name="theme-color" content="#f5f0e6" />
+  <!-- iOS Safari 加入主畫面 PWA 設定 -->
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <meta name="apple-mobile-web-app-title" content="🕯️" />
   <link rel="manifest" href="./manifest.json" />
   <link rel="icon" href="./icon.svg" type="image/svg+xml" />
   <link rel="apple-touch-icon" href="./icon.svg" />
-  <link rel="stylesheet" href="./style.css?v=morandi1" />
+  <!-- 版本號 v=morandi3：更新時強制手機瀏覽器抓取新版樣式，不吃舊快取 -->
+  <link rel="stylesheet" href="./style.css?v=morandi3" />
   <title>🕯️Nāsaṅsimo</title>
 </head>
 <body>
+  <!-- ==================== 宣紙卷首頂部列 ==================== -->
   <header class="hero">
     <div class="hero-inner">
       <div class="brand">
@@ -28,32 +32,40 @@
   </header>
 
   <main class="sans">
-    <!-- ==================== 分頁 1：大盤局勢 ==================== -->
+    <!-- ==================== 分頁 1：大盤局勢（盤前四風向＋大盤燈號） ==================== -->
     <section id="tab1" class="tab-panel active">
+      <!-- 1-1. 今日守財箴言（可按「🎲 換一籤」抽籤） -->
       <div class="motto-scroll" id="daily-motto-box"></div>
 
+      <!-- 1-2. 台股大盤三色燈號、90 日走勢圖、美股＋VIX 與台指期夜盤 -->
       <div class="card">
         <h2 class="card-title">
-          <span>🏮 第一卷・台股大盤走勢與多空燈號</span>
+          <span>🏮 第一卷・台股大盤走勢與盤前風向</span>
           <span id="taiex-date-tag" class="muted small-txt"></span>
         </h2>
         <div id="market-light-box" class="light-banner"></div>
         <div class="chart-wrap">
           <div class="chart-legend">
+            <!-- 圖例色點：古卷暖金(收盤) / 陶土赤紅(20日線) / 莫蘭迪青瓷(100日線) -->
             <span><i class="dot" style="background:#9c7b42;"></i>加權指數收盤</span>
             <span><i class="dot" style="background:#b85a4f;"></i>20 日均線（月線）</span>
             <span><i class="dot" style="background:#4d7367;"></i>100 日均線（近似 20 週線）</span>
           </div>
           <div id="taiex-chart"></div>
         </div>
-        <div class="grid-4" id="us-market-grid"></div>
+        <!-- 美股五大指標＋VIX 恐慌指數（>= 20 亮波動放大警示） -->
+        <div class="grid-3" id="us-market-grid"></div>
+        <!-- 台指期夜盤收盤方向卡（含期交所／玩股網防呆捷徑） -->
+        <div id="taifex-night-box"></div>
       </div>
 
+      <!-- 1-3. 白話局勢判讀（整合台股均線＋美股道瓊＋VIX＋夜盤） -->
       <div class="card">
-        <h2 class="card-title"><span>📜 今日白話局勢判讀（含美股連動）</span></h2>
+        <h2 class="card-title"><span>📜 今日白話局勢判讀（美股 × VIX × 夜盤）</span></h2>
         <ul class="clue-list" id="market-bullets"></ul>
       </div>
 
+      <!-- 1-4. 近 14 天除息防雷快報 -->
       <div class="card">
         <h2 class="card-title">
           <span>🗓️ 近 14 天除息快報（避免誤把除息跳空當大跌）</span>
@@ -62,10 +74,11 @@
         <div id="exdiv-14d-list"></div>
       </div>
 
+      <!-- 1-5. 今日行動推論結論 -->
       <div class="verdict-box" id="tab1-verdict"></div>
     </section>
 
-    <!-- ==================== 分頁 2：推薦選股 ==================== -->
+    <!-- ==================== 分頁 2：推薦選股（含三大法人、過熱警示與站內迷你圖） ==================== -->
     <section id="tab2" class="tab-panel">
       <div class="sub-tabs">
         <button class="sub-btn active" data-sub="sub-dual" onclick="switchSub('tab2','sub-dual')">🔎 雙軌共鳴</button>
@@ -74,32 +87,36 @@
         <button class="sub-btn" data-sub="sub-buy" onclick="switchSub('tab2','sub-buy')">💰 今日買股配置</button>
       </div>
 
+      <!-- 2-1. 雙軌共鳴 -->
       <div id="sub-dual" class="sub-panel active">
         <div class="card">
           <h2 class="card-title"><span>🔎 雙軌共鳴（林恩如趨勢 × 大俠息收）</span></h2>
           <div id="dual-market-notice"></div>
-          <p class="desc-txt">同時符合「均線站穩向上」與「高殖利率便宜區」的標的，兼顧趨勢動能與配息安全氣囊。</p>
+          <p class="desc-txt">同時符合「均線站穩向上」與「高殖利率便宜區」的標的，附三大法人籌碼、30 日迷你走勢與過熱防雷提醒。</p>
           <div id="dual-list"></div>
         </div>
       </div>
 
+      <!-- 2-2. 恩如劍譜 -->
       <div id="sub-lin" class="sub-panel">
         <div class="card">
           <h2 class="card-title"><span>⚔️ 恩如劍譜（全台股右側波段起漲池）</span></h2>
           <div id="lin-market-notice"></div>
-          <p class="desc-txt">全台股掃描：5 日均量 ≥ 500 張、股價 ≥ 10 元、站上 20 日與翻揚 20 週均線、突破近 20 日高點且量比 ≥ 1.5 倍。</p>
+          <p class="desc-txt">全台股掃描：5 日均量 ≥ 500 張、站上 20 日與翻揚 20 週線、突破 20 日高且量比 ≥ 1.5 倍；月線乖離 ≥ 15% 會亮過熱警示。</p>
           <div id="lin-list"></div>
         </div>
       </div>
 
+      <!-- 2-3. 大俠心法 -->
       <div id="sub-daxia" class="sub-panel">
         <div class="card">
           <h2 class="card-title"><span>📜 大俠心法（全台股左側高息便宜池）</span></h2>
-          <p class="desc-txt">整合證交所／櫃買中心官方殖利率與 ETF 預估配息，自動篩選高息便宜區標的，適合閒錢逢低分批承接。</p>
+          <p class="desc-txt">整合證交所／櫃買官方殖利率與 ETF 近一年配息，自動篩選高息便宜區標的，適合閒錢逢低分批承接。</p>
           <div id="daxia-list"></div>
         </div>
       </div>
 
+      <!-- 2-4. 今日買股配置 -->
       <div id="sub-buy" class="sub-panel">
         <div class="card">
           <h2 class="card-title"><span>💰 今日買股配置與佔比推理</span></h2>
@@ -113,7 +130,7 @@
       </div>
     </section>
 
-    <!-- ==================== 分頁 3：私房庫存 ==================== -->
+    <!-- ==================== 分頁 3：私房庫存（5:3:2 三策略＋觀察追蹤＋損比紅燈） ==================== -->
     <section id="tab3" class="tab-panel">
       <div class="sub-tabs">
         <button class="sub-btn active" data-sub="sub-hold" onclick="switchSub('tab3','sub-hold')">📦 庫存總覽</button>
@@ -121,44 +138,56 @@
         <button class="sub-btn" data-sub="sub-cal" onclick="switchSub('tab3','sub-cal')">📅 全台股除息月曆</button>
       </div>
 
+      <!-- 私密試算表解鎖狀態列 -->
       <div id="vault-status-bar"></div>
 
+      <!-- 3-1. 庫存總覽 -->
       <div id="sub-hold" class="sub-panel active">
         <div class="card">
-          <h2 class="card-title"><span>📦 私房庫存總覽（依 可賣出 → 可買進 → 需觀察 整合排序）</span></h2>
+          <h2 class="card-title"><span>📦 私房庫存總覽（5：3：2 三策略＋紅燈防守）</span></h2>
+          <p class="desc-txt">
+            試算表 strategy 欄支援：<strong>穩健領息</strong>（核心不賣／-15% 重檢）、<strong>價值拉回</strong>（-10% 紅燈／破週線）、<strong>強勢波段</strong>（-8% 紅燈／破月線）、<strong>觀察追蹤</strong>（自選目標價）與<strong>預計退場</strong>。
+          </p>
+          <!-- 總資產卡片＋5:3:2 實際佔比進度條 -->
           <div id="portfolio-summary"></div>
+          <!-- 策略分類一鍵篩選膠囊列 -->
+          <div id="portfolio-filter-bar"></div>
+          <!-- 持股與觀察清單卡片 -->
           <div id="portfolio-list"></div>
         </div>
       </div>
 
+      <!-- 3-2. 今日賣股計畫 -->
       <div id="sub-sell" class="sub-panel">
         <div class="card">
           <h2 class="card-title"><span>⚖️ 今日賣股計畫與減碼佔比</span></h2>
-          <p class="desc-txt">核心不賣標的已自動鎖定保護；本區針對「一般持股」與「預計退場」提供恩如／大俠雙視角減碼比例。</p>
+          <p class="desc-txt">🛡️ 穩健領息（核心不賣）與 👀 觀察追蹤已自動排除；本區針對「🚀 強勢波段（-8%）」、「💎 價值拉回（-10%）」與「⏳ 預計退場」提供停損停利指引。</p>
           <div id="sell-plan-content"></div>
         </div>
       </div>
 
+      <!-- 3-3. 全台股除息月曆＋除息填息快打雷達 -->
       <div id="sub-cal" class="sub-panel">
         <div class="card">
           <h2 class="card-title"><span>📅 全台股 1～12 月除息月曆（自動追蹤未來 60 天公告）</span></h2>
-          <p class="desc-txt">未來 60 天內證交所／櫃買中心最新公告會自動置頂標記；各月份另整合過去 1 年全台股往年慣例，全程零手動維護。</p>
+          <p class="desc-txt">未來 60 天內證交所／櫃買最新公告自動置頂；另內建「⚡ 除息填息快打雷達」幫你試算手續費損益兩平價。</p>
           <div id="div-calendar-box"></div>
         </div>
       </div>
     </section>
 
-    <!-- ==================== 分頁 4：新手教學 ==================== -->
+    <!-- ==================== 分頁 4：新手教學手札 ==================== -->
     <section id="tab4" class="tab-panel">
       <div class="card">
         <h2 class="card-title"><span>📖 第四卷・超級小白投資手札</span></h2>
-        <input id="lesson-search" class="text-input full-w" style="margin-bottom:10px;padding-right:12px;" type="text" placeholder="🔍 搜尋關鍵字（例如：均線、除息、殖利率、美股）..." oninput="renderLessons()" />
+        <input id="lesson-search" class="text-input full-w" style="margin-bottom:10px;padding-right:12px;" type="text" placeholder="🔍 搜尋關鍵字（例如：均線、停損、VIX、除息、殖利率）..." oninput="renderLessons()" />
         <div class="filter-pills" id="lesson-pills"></div>
         <div id="lesson-list"></div>
       </div>
     </section>
   </main>
 
+  <!-- ==================== 底部固定 4 格導覽列 ==================== -->
   <nav class="bottom-nav sans">
     <button class="nav-btn active" data-tab="tab1" onclick="goTab('tab1')">
       <span class="ico">🏮</span><span>大盤局勢</span>
@@ -174,6 +203,7 @@
     </button>
   </nav>
 
-  <script src="./app.js?v=morandi1"></script>
+  <!-- 版本號 v=morandi3：與 style.css 同步更新防快取 -->
+  <script src="./app.js?v=morandi3"></script>
 </body>
 </html>
